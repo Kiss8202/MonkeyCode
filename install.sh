@@ -167,7 +167,8 @@ is_valid_domain() {
 is_safe_secret() { [[ "$1" =~ ^[^\"\\\|[:space:]]+$ ]]; }
 format_host_for_uri() { if is_ipv6 "$1"; then echo "[$1]"; else echo "$1"; fi; }
 url_encode() {
-    local s="$1" out="" c i
+    # 以字节为单位迭代：LC_ALL=C 让 ${#s}/子串按单字节计数，避免多字节 UTF-8 字符被拆坏
+    local LC_ALL=C s="$1" out="" c i
     for ((i=0; i<${#s}; i++)); do
         c="${s:i:1}"
         case "$c" in
@@ -177,7 +178,7 @@ url_encode() {
     done
     printf '%s' "$out"
 }
-url_decode() { local s="${1//%/\\x}"; printf '%b' "$s"; }
+url_decode() { local LC_ALL=C s="${1//%/\\x}"; printf '%b' "$s"; }
 
 # ============================================================================
 # 密码学辅助（无 xxd 依赖）
@@ -387,7 +388,10 @@ load_persistent_info() {
     success "配置信息加载完成。"
 }
 save_persistent_info() {
-    mkdir -p "$(dirname "$PERSISTENT_INFO_FILE")"
+    local _pdir _ptmp
+    _pdir=$(dirname "$PERSISTENT_INFO_FILE")
+    mkdir -p "$_pdir"
+    _ptmp=$(mktemp "${PERSISTENT_INFO_FILE}.tmp.XXXXXX") || { error "创建持久化临时文件失败。"; return 1; }
     (
         umask 077
         {
@@ -424,9 +428,10 @@ save_persistent_info() {
                 echo "NODE_ANYTLS_${p}_PASSWORD=\"${NODE_ANYTLS_PASSWORD[$p]}\""
                 echo "NODE_ANYTLS_${p}_SNI=\"${NODE_ANYTLS_SNI[$p]:-}\""
             done
-        } > "$PERSISTENT_INFO_FILE"
-    )
-    chmod 600 "$PERSISTENT_INFO_FILE" 2>/dev/null || true
+        } > "$_ptmp"
+    ) || { rm -f "$_ptmp" 2>/dev/null || true; return 1; }
+    chmod 600 "$_ptmp" 2>/dev/null || true
+    mv -f "$_ptmp" "$PERSISTENT_INFO_FILE" || { rm -f "$_ptmp" 2>/dev/null || true; return 1; }
 }
 check_root() {
     if [ "$(id -u)" -ne 0 ]; then
@@ -647,6 +652,24 @@ install_singbox_core() {
     trap 'rm -f "$tmp"' EXIT
     if ! curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 "$url" -o "$tmp"; then
         error "下载 Sing-box 官方安装脚本失败。"; return 1
+    fi
+    # 完整性校验：设置 SINGBOX_INSTALL_SHA256 可强制校验官方安装脚本哈希
+    local got_sha want_sha
+    if command -v sha256sum &>/dev/null; then got_sha=$(sha256sum "$tmp" | awk '{print $1}')
+    else got_sha=$(openssl dgst -sha256 "$tmp" 2>/dev/null | awk '{print $NF}'); fi
+    want_sha="${SINGBOX_INSTALL_SHA256:-}"
+    if [ -n "$want_sha" ]; then
+        if [ "$got_sha" != "$want_sha" ]; then
+            error "官方安装脚本 SHA256 校验失败，已中止执行。"
+            error "  期望: $want_sha"
+            error "  实际: $got_sha"
+            return 1
+        fi
+        info "官方安装脚本 SHA256 校验通过: $got_sha"
+    else
+        warn "未设置 SINGBOX_INSTALL_SHA256，无法自动校验完整性。"
+        info "下载脚本 SHA256: ${got_sha:-获取失败}"
+        info "如需强制校验，请设置 SINGBOX_INSTALL_SHA256=<hash> 后重试。"
     fi
     info "官方安装脚本已下载，开始执行（稳定版）..."
     # 官方 install.sh 默认安装稳定版；如需测试版可设 SINGBOX_BETA=true
@@ -953,11 +976,14 @@ cfg_commit() {
     # 增量 patch：只替换脚本管理的部分；保留 ntp/experimental/route.rule_set/自定义 DNS/手工出站等
     # 出站保留规则：tag 不在本次脚本出站集合，且不是脚本生成的中转 tag（socks|hy2|vless|vmess-8位hex）
     local patch='
+        def is_script_rule:
+          ((.action // "") == "sniff" and (has("outbound") | not))
+          or ((.outbound // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$"));
         .log = ((.log // {}) | .level = $ll | .timestamp = (.timestamp // true))
         | .dns = ((.dns // {}) | .servers = (if ((.servers // []) | map(select(.tag=="local")) | length) > 0 then .servers else ((.servers // []) + [{type:"local",tag:"local"}]) end))
         | .inbounds = $inb
         | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not)))))
-        | .route = ((.route // {}) | .rules = $rules | .final = (.final // "direct"))
+        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not))) + ($rules | map(select(.action != "sniff")))) | .final = (.final // "direct"))
         | walk(if type=="object" then del(.domain_strategy) else . end)
     '
     if [ -f "$SINGBOX_CONFIG_FILE" ]; then
@@ -1415,23 +1441,42 @@ delete_node() {
         found=true; info "已移除 anytls 端口 $dp"
     fi
     $found || { error "未找到端口 $dp 的节点。"; return; }
+    # 清理引用该端口 inbound 的域名分流规则（保留 all 与其他节点）
+    if [ ${#DOMAIN_ROUTES[@]} -gt 0 ]; then
+        local -a _kept=(); local _rule _rib
+        for _rule in "${DOMAIN_ROUTES[@]}"; do
+            IFS='|' read -r _rib _ _ _ <<< "$_rule"
+            case "$_rib" in
+                "hy2-in-${dp}"|"vless-in-${dp}"|"vless-tls-in-${dp}"|"socks-in-${dp}"|"anytls-in-${dp}") ;;
+                *) _kept+=("$_rule") ;;
+            esac
+        done
+        DOMAIN_ROUTES=("${_kept[@]}")
+    fi
     if [ -f "$SINGBOX_CONFIG_FILE" ]; then
-        local tmp="${SINGBOX_CONFIG_FILE}.tmp"
+        [ -n "$SINGBOX_CMD" ] || find_and_set_singbox_cmd
+        local tmp; tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return; }
         if jq --arg ht "hy2-in-${dp}" --arg vt "vless-in-${dp}" --arg vtt "vless-tls-in-${dp}" \
             --arg st "socks-in-${dp}" --arg at "anytls-in-${dp}" \
-            '.inbounds |= map(select(.tag!=$ht and .tag!=$vt and .tag!=$vtt and .tag!=$st and .tag!=$at))' \
+            '.inbounds |= map(select(.tag!=$ht and .tag!=$vt and .tag!=$vtt and .tag!=$st and .tag!=$at))
+             | .route.rules = ((.route.rules // []) | map(select(
+                 (([.inbound] | flatten | map(select(. != null)) | any(. == $ht or . == $vt or . == $vtt or . == $st or . == $at)) | not))))' \
             "$SINGBOX_CONFIG_FILE" > "$tmp" 2>/dev/null; then
-            mv -f "$tmp" "$SINGBOX_CONFIG_FILE"; chmod 600 "$SINGBOX_CONFIG_FILE"
+            if [ -n "$SINGBOX_CMD" ]; then
+                _cfg_commit_checked "$tmp" || { warn "新配置未通过内核校验，配置文件未改动，已放弃本次删除（问题配置保留在上方提示的临时文件中）。"; return; }
+            else
+                mv -f "$tmp" "$SINGBOX_CONFIG_FILE"; chmod 600 "$SINGBOX_CONFIG_FILE"
+            fi
         else
             rm -f "$tmp" 2>/dev/null || true
             error "从配置文件移除该节点失败（配置可能损坏）。"
-            warn "节点信息已从持久化移除，但配置文件未修改，该端口可能仍在运行。"
-            save_persistent_info; return
+            warn "配置文件未修改，已放弃本次删除（未持久化变更）。"
+            return
         fi
     fi
     # 清理该端口的证书目录（按端口隔离，删除不影响其他节点）
     rm -rf "${HY2_CERT_ROOT}/${dp:?}" "${VLESS_TLS_CERT_ROOT}/${dp:?}" "${ANYTLS_CERT_ROOT}/${dp:?}" 2>/dev/null || true
-    save_persistent_info
+    save_persistent_info || warn "持久化节点信息失败，请稍后用「查看配置」确认。"
     # 同步中转绑定文件（save 会按现存节点过滤 BIND，自动清掉悬空绑定）
     save_relays_to_file >/dev/null 2>&1 || true
     # 重建路由并重启：清掉引用已删除 inbound 的悬空规则
@@ -1473,9 +1518,10 @@ _remove_service_files() {
 }
 _remove_binaries() {
     local exe=""
-    [ -n "$SINGBOX_CMD" ] && [ -f "$SINGBOX_CMD" ] && exe="$SINGBOX_CMD"
+    if [ -n "$SINGBOX_CMD" ] && [ -f "$SINGBOX_CMD" ]; then exe="$SINGBOX_CMD"; fi
     rm -f "$SINGBOX_INSTALL_PATH_EXPECTED" /usr/local/bin/sing-box 2>/dev/null || true
-    [ -n "$exe" ] && [ -f "$exe" ] && rm -f "$exe"
+    # 用 if 收尾，保证函数返回 0，避免末条 && 列表在 set -e 下返回非零导致脚本中断
+    if [ -n "$exe" ] && [ -f "$exe" ]; then rm -f "$exe"; fi
 }
 uninstall_singbox() {
     warn "确定要卸载 Sing-box 吗？（可选保留配置/证书数据）"
@@ -2033,18 +2079,28 @@ add_relay_from_link() {
 }
 # 构建路由规则（域名规则在前，端口级在后；首条 sniff 提升域名命中率）
 _relay_build_rules_json() {
-    local existing="${1:-}" rules='[]'
-    rules=$(jq '. + [{action:"sniff"}]' <<< "$rules")
-    local _rt _tag _p _m _v _inb _it _r
+    local existing="${1:-}" _tline
+    # 一次性收集现存 inbound tag 到关联数组，避免每次判定都 fork jq
+    local -A _inb_set=()
+    if [ -n "$existing" ]; then
+        while IFS= read -r _tline; do [ -n "$_tline" ] && _inb_set["$_tline"]=1; done < <(jq -r '.[]? | .tag // empty' <<< "$existing" 2>/dev/null)
+    elif [ -f "$SINGBOX_CONFIG_FILE" ]; then
+        while IFS= read -r _tline; do [ -n "$_tline" ] && _inb_set["$_tline"]=1; done < <(jq -r '.inbounds[]? | .tag // empty' "$SINGBOX_CONFIG_FILE" 2>/dev/null)
+    fi
     _relay_check_inb() {
-        local t="$1"
-        if [ -n "$existing" ]; then jq -e --arg tag "$t" '.[] | select(.tag==$tag)' <<< "$existing" >/dev/null 2>&1
-        else jq -e --arg tag "$t" '.inbounds[] | select(.tag==$tag)' "$SINGBOX_CONFIG_FILE" >/dev/null 2>&1; fi
+        [ -n "${_inb_set[$1]:-}" ]
     }
+    local _rt _tag _p _m _v _inb _it _r
+    local US=$'\x1f'
+    local _rtf; _rtf=$(mktemp) || { error "创建规则临时文件失败。"; unset -f _relay_check_inb; return 1; }
     for _r in "${DOMAIN_ROUTES[@]}"; do
         IFS='|' read -r _inb _m _v _rt <<< "$_r"
         [ -z "$_inb" ] || [ -z "$_m" ] || [ -z "$_v" ] || [ -z "$_rt" ] && continue
         [ -z "${RELAY_JSON[$_rt]:-}" ] && continue
+        case "$_m" in
+            domain|domain_suffix|domain_keyword|ip_cidr) ;;
+            *) continue ;;
+        esac
         local -a _inbounds=()
         if [ "$_inb" == "all" ]; then
             for _p in "${!NODE_HY2_PASSWORD[@]}"; do _inbounds+=("hy2-in-${_p}"); done
@@ -2055,12 +2111,7 @@ _relay_build_rules_json() {
         else _inbounds=("$_inb"); fi
         for _it in "${_inbounds[@]}"; do
             _relay_check_inb "$_it" || continue
-            case "$_m" in
-                domain) rules=$(jq --arg i "$_it" --arg v "$_v" --arg o "$_rt" '. + [{inbound:[$i],domain:[$v],outbound:$o}]' <<< "$rules") ;;
-                domain_suffix) rules=$(jq --arg i "$_it" --arg v "$_v" --arg o "$_rt" '. + [{inbound:[$i],domain_suffix:[$v],outbound:$o}]' <<< "$rules") ;;
-                domain_keyword) rules=$(jq --arg i "$_it" --arg v "$_v" --arg o "$_rt" '. + [{inbound:[$i],domain_keyword:[$v],outbound:$o}]' <<< "$rules") ;;
-                ip_cidr) rules=$(jq --arg i "$_it" --arg v "$_v" --arg o "$_rt" '. + [{inbound:[$i],ip_cidr:[$v],outbound:$o}]' <<< "$rules") ;;
-            esac
+            printf 'D%s%s%s%s%s%s%s\n' "$US" "$_it" "$US" "$_m" "$US" "$_v" "$US$_rt" >> "$_rtf"
         done
     done
     local _arr_name _prefix
@@ -2079,11 +2130,28 @@ _relay_build_rules_json() {
             [ -z "${RELAY_JSON[$_rt]:-}" ] && continue
             _tag="${_prefix}${_p}"
             _relay_check_inb "$_tag" || continue
-            rules=$(jq --arg i "$_tag" --arg o "$_rt" '. + [{inbound:[$i],outbound:$o}]' <<< "$rules")
+            printf 'B%s%s%s%s\n' "$US" "$_tag" "$US" "$_rt" >> "$_rtf"
         done
     done
+    # 单次 jq 从临时记录构建完整规则数组（sniff 置顶），避免逐条 fork
+    local rules
+    if ! rules=$(jq -R -n '
+        [ {action:"sniff"} ] +
+        [ inputs | split("\u001f") |
+            if .[0] == "D" and (.[2] == "domain" or .[2] == "domain_suffix" or .[2] == "domain_keyword" or .[2] == "ip_cidr")
+            then {inbound:[.[1]], (.[2]):[.[3]], outbound:.[4]}
+            elif .[0] == "B" then {inbound:[.[1]], outbound:.[2]}
+            else empty end ]
+    ' "$_rtf" 2>/dev/null); then
+        rm -f "$_rtf" 2>/dev/null || true
+        unset -f _relay_check_inb
+        error "构建路由规则失败。"
+        return 1
+    fi
+    rm -f "$_rtf" 2>/dev/null || true
     unset -f _relay_check_inb
-    echo "$rules"
+    [ -n "$rules" ] || rules='[{"action":"sniff"}]'
+    printf '%s' "$rules"
 }
 rebuild_route_and_outbounds() {
     [ -f "$SINGBOX_CONFIG_FILE" ] || { warn "配置文件不存在，请先安装节点"; return 1; }
@@ -2094,10 +2162,13 @@ rebuild_route_and_outbounds() {
     tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || return 1
     # 只改 dns.servers(确保 local)/outbounds(脚本部分)/route.rules；保留其余字段
     if ! jq --argjson ob "$ob" --argjson rules "$rules" '
+        def is_script_rule:
+          ((.action // "") == "sniff" and (has("outbound") | not))
+          or ((.outbound // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$"));
         walk(if type=="object" then del(.domain_strategy) else . end)
         | .dns = ((.dns // {}) | .servers = (if ((.servers // []) | map(select(.tag=="local")) | length) > 0 then .servers else ((.servers // []) + [{type:"local",tag:"local"}]) end))
         | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not)))))
-        | .route = ((.route // {}) | .rules = $rules | .final = (.final // "direct"))
+        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not))) + ($rules | map(select(.action != "sniff")))) | .final = (.final // "direct"))
     ' "$SINGBOX_CONFIG_FILE" > "$tmp" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null || true; error "路由重建失败，配置未被修改。"; return 1
     fi
@@ -2257,7 +2328,7 @@ _domain_route_add_ui() {
     case "$mt" in 1) m="domain_suffix" ;; 2) m="domain" ;; 3) m="domain_keyword" ;; 4) m="ip_cidr" ;; *) error "无效选项"; pause; return ;; esac
     local val; read -rp "输入匹配值: " val || return
     [ -z "$val" ] && { info "已取消"; return; }
-    if [[ "$val" == *"|"* ]]; then error "值不能包含 | 字符"; pause; return; fi
+    if [[ "$val" == *"|"* || "$val" == *$'\x1f'* || "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then error "值不能包含 | 或控制字符"; pause; return; fi
     local -a tags=(); local k=1 t
     echo ""; echo "选择目标中转:"
     for t in "${!RELAY_JSON[@]}"; do echo " [$k] ${RELAY_DESC[$t]}"; tags+=("$t"); k=$((k+1)); done
@@ -2393,21 +2464,12 @@ io_mode_menu() {
 # ============================================================================
 reload_nodes_from_config() {
     [ -f "$SINGBOX_CONFIG_FILE" ] || { warn "配置文件不存在"; return 1; }
-    local total
+    local total row tag port pass uuid user sni obfs sid priv ttype tpath tsvc
     total=$(jq '.inbounds | length' "$SINGBOX_CONFIG_FILE" 2>/dev/null) || total=0
-    [ -z "$total" ] && return 0
     [ "$total" -eq 0 ] && return 0
-    local i row tag port pass uuid user sni obfs sid priv ttype tpath tsvc
-    for ((i=0; i<total; i++)); do
-        # 一次 jq 取全部字段（TSV），避免每字段一次 fork
-        row=$(jq -r ".inbounds[$i] | [
-            (.tag // \"\"), ((.listen_port // \"\") | tostring),
-            (.users[0].password // \"\"), (.users[0].uuid // \"\"), (.users[0].username // \"\"),
-            (.tls.server_name // \"\"), (.obfs.password // \"\"),
-            (.tls.reality.short_id | if type==\"array\" then (.[0] // \"\") elif type==\"string\" then . else \"\" end),
-            (.tls.reality.private_key // \"\"),
-            (.transport.type // \"\"), (.transport.path // \"\"), (.transport.service_name // \"\")
-        ] | @tsv" "$SINGBOX_CONFIG_FILE" 2>/dev/null) || continue
+    # 单次 jq 输出全部 inbound 的 TSV，避免每行一次 fork
+    while IFS= read -r row; do
+        [ -z "$row" ] && continue
         # TAB 属于 IFS 空白字符，read 会折叠连续 TAB 导致空字段错位；换成非空白分隔符 \x1f
         row="${row//$'\t'/$'\x1f'}"
         IFS=$'\x1f' read -r tag port pass uuid user sni obfs sid priv ttype tpath tsvc <<< "$row"
@@ -2450,7 +2512,14 @@ reload_nodes_from_config() {
                 NODE_ANYTLS_SNI["$port"]="$sni"
                 ;;
         esac
-    done
+    done < <(jq -r '.inbounds // [] | .[] | [
+            (.tag // ""), ((.listen_port // "") | tostring),
+            (.users[0].password // ""), (.users[0].uuid // ""), (.users[0].username // ""),
+            (.tls.server_name // ""), (.obfs.password // ""),
+            (.tls.reality.short_id | if type=="array" then (.[0] // "") elif type=="string" then . else "" end),
+            (.tls.reality.private_key // ""),
+            (.transport.type // ""), (.transport.path // ""), (.transport.service_name // "")
+        ] | @tsv' "$SINGBOX_CONFIG_FILE" 2>/dev/null)
     save_persistent_info >/dev/null 2>&1 || true
     success "已从配置文件重新加载节点信息到持久化。"
 }
