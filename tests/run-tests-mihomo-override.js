@@ -149,6 +149,20 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     JSON.stringify(group(cfg2, "🤖 AI 自动降级").proxies));
 }
 {
+  // DNS/WebRTC 优化项
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("proxy-server-nameserver无明文DNS", cfg.dns["proxy-server-nameserver"].every(s => s.startsWith("https://")),
+    JSON.stringify(cfg.dns["proxy-server-nameserver"]));
+  check("fake-ip-filter含push.apple", cfg.dns["fake-ip-filter"].includes("+.push.apple.com"));
+  check("TUN auto-redirect开启", cfg.tun["auto-redirect"] === true);
+  check("TCP节点时不嗅探QUIC", !cfg.sniffer.sniff.QUIC);
+  check("NTP直连规则存在", cfg.rules.includes("DST-PORT,123,DIRECT"));
+  check("lan/home.arpa直连", cfg.rules.includes("DOMAIN-SUFFIX,lan,DIRECT") && cfg.rules.includes("DOMAIN-SUFFIX,home.arpa,DIRECT"));
+  check("STUN/TURN子域名正则拦截", cfg.rules.some(r => r.startsWith("DOMAIN-REGEX,^stun")) && cfg.rules.some(r => r.startsWith("DOMAIN-REGEX,^turn")));
+  const cfgUdp = main({ proxies: [node("美国 01", "hysteria2")] });
+  check("UDP节点时嗅探QUIC", !!cfgUdp.sniffer.sniff.QUIC);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

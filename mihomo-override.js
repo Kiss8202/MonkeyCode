@@ -371,6 +371,7 @@ const main = (config, profileName) => {
     stack: "mips",
     mtu: 1500,
     "auto-route": true,
+    "auto-redirect": true, // 仅 Linux/OpenWrt 生效，其他平台忽略
     "auto-detect-interface": true,
     "strict-route": true,
     "dns-hijack": ["any:53", "tcp://any:53"],
@@ -394,7 +395,11 @@ const main = (config, profileName) => {
   config["sniffer"] = {
     enable: true, "force-dns-mapping": false, "parse-pure-ip": true, "override-destination": false,
     // 开启 HTTP/TLS 嗅探提取域名供规则匹配，目标 IP 交由顶层 override-destination: false 统一保护
-    sniff: { TLS: { ports: [443, 8443] }, HTTP: { ports: [80, "8080-8880"] } },
+    sniff: {
+      TLS: { ports: [443, 8443] }, HTTP: { ports: [80, "8080-8880"] },
+      // 有 UDP 系节点时 QUIC 不拦截，嗅探 QUIC 域名供规则匹配；无 UDP 节点时 QUIC 已被规则丢弃无需嗅探
+      ...(hasUdpNodes ? { QUIC: { ports: [443] } } : {})
+    },
     "skip-domain": ["+.push.apple.com", "+.mijia.iot.mi.com", ...customDirectList.map((d) => "+." + d)],
     "skip-dst-address": [
       "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
@@ -415,7 +420,6 @@ const main = (config, profileName) => {
   // 安全修复：国内域名解析改用国内 DoH（加密），运营商看不到查询内容、无法劫持明文 53
   // 末尾 IP 形式 DoH 兜底：阿里 DoH 证书含 IP SAN，bootstrap 双挂时仍可加密解析
   const cnDoh = ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "https://223.5.5.5/dns-query"];
-  const dohDns = ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "223.5.5.5"];
   config["dns"] = {
     enable: true, ipv6: true,
     "prefer-h3": false,
@@ -426,11 +430,13 @@ const main = (config, profileName) => {
     "fake-ip-filter-mode": "blacklist",
     "fake-ip-filter": [
       "geosite:private", "geosite:category-ntp", "*.lan", "*.local", "localhost",
-      "*.arpa", "*.cn", "geosite:cn", ...customDirectList.map((d) => "+." + d)
+      "*.arpa", "*.cn", "geosite:cn", "+.push.apple.com", "+.mijia.iot.mi.com",
+      ...customDirectList.map((d) => "+." + d)
     ],
     "use-hosts": true, "use-system-hosts": true, "respect-rules": true,
     "default-nameserver": cnDns,
-    "proxy-server-nameserver": dohDns,
+    // 安全优化：节点域名解析只走加密 DoH（含 IP 形式兜底），去掉明文 53 兜底防节点域名泄露给运营商
+    "proxy-server-nameserver": cnDoh,
     // 安全修复：直连出口解析也用加密 DoH，不再有明文查询；
     // follow-policy 保持 true：命中下方 policy 的域名优先按 policy 解析
     "direct-nameserver": cnDoh,
@@ -544,6 +550,9 @@ const main = (config, profileName) => {
     "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
     "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
     "DOMAIN-SUFFIX,local,DIRECT",
+    "DOMAIN-SUFFIX,lan,DIRECT",
+    "DOMAIN-SUFFIX,home.arpa,DIRECT",
+    "DST-PORT,123,DIRECT", // NTP 校时直连
     // 安全修复：DoT（853）一并拦截，防止应用自带 DoT 直连绕过本地 DNS
     "DST-PORT,853,REJECT-DROP",
     // QUIC（UDP 443）拦截：仅当订阅全是 TCP 系节点时启用，强制回落 TCP/TLS、分流指纹统一；
@@ -561,6 +570,8 @@ const main = (config, profileName) => {
     "DOMAIN-SUFFIX,stun3.l.google.com,REJECT-DROP",
     "DOMAIN-SUFFIX,stun4.l.google.com,REJECT-DROP",
     "DOMAIN-SUFFIX,stun.cloudflare.com,REJECT-DROP",
+    "DOMAIN-REGEX,^stun[0-9]*\\.,REJECT-DROP",
+    "DOMAIN-REGEX,^turn[0-9]*\\.,REJECT-DROP",
 
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),

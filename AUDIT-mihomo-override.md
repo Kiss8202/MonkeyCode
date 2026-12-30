@@ -81,3 +81,12 @@
 - 分层：AI-家宽(>=60) / AI-原生(20~59) / AI-其他(<20)，层内按质量分 > 地区友好度排序。
 - 层内由 url-test（选最快）改为 fallback（选第一个能通过 AI 端点探测的最高质量节点，403 自动跳过），`lazy: true`（仅 AI 组有流量时探测，手机省电）、间隔 900s；无家宽时级联自动降级到下一层质量最高的可用 IP，出口更稳定。
 - 回归测试增至 49 项，全部通过。
+
+## 追加优化：DNS / WebRTC / TUN（2026-12-30）
+
+- `proxy-server-nameserver` 去掉明文 `223.5.5.5` 兜底，改用加密 cnDoh（含 IP 形式 DoH），节点域名不再明文泄露给运营商。
+- `fake-ip-filter` 补 `+.push.apple.com`、`+.mijia.iot.mi.com`，与 sniffer skip-domain 对齐。
+- TUN 加 `auto-redirect: true`（仅 Linux/OpenWrt 生效）。
+- 有 UDP 系节点（QUIC 不拦截）时开启 QUIC 嗅探，域名规则对 QUIC 流量生效。
+- 规则补 `lan`/`home.arpa` 直连、NTP(123) 直连、STUN/TURN 子域名正则拦截（WebRTC 泄露面补齐）。
+- 回归测试增至 57 项，全部通过。
