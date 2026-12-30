@@ -273,8 +273,25 @@ const main = (config, profileName) => {
   // 硬排除（港/澳/俄）不被台湾豁免覆盖；软排除（中国/CN/回国）可被台湾豁免
   const aiHardExcludeKw = ["香港", "HK", "Hong Kong", "HongKong", "澳门", "Macau", "俄罗斯", "RU", "Russia"];
   const aiSoftExcludeKw = ["中国", "China", "CN", "回国", "Domestic"];
-  const residentialKw = ["家宽", "住宅", "Residential", "家庭", "家宽IP"];
-  const nativeKw = ["原生", "原生IP", "ISP"];
+  // AI 质量评分：覆写阶段无法逐节点实测落地 IP（需 Sub-Store+HTTP-META 在订阅层检测打标），
+  // 这里用名字 + 服务器域名双信号估算：静态住宅 > 家宽/星链 > 运营商域名 > 原生 > 专线 > 普通 > 机房/广播。
+  // 服务器域名是名字之外的真实信号：comcast/softbank/hinet 等运营商域名多为家宽落地，
+  // vultr/hetzner/dmit 等机房商家域名基本是数据中心 IP。
+  const aiServerByName = new Map(validProxies.map((p) => [p.name, String(p.server || "")]));
+  const aiScoreRules = [
+    [100, /静态\s*(住宅|家宽)|static\s*residential/i],
+    [80, /住宅|家宽|宽带|家庭宽带|residential|星链|starlink/i],
+    [60, /(^|[^a-z])(comcast|xfinity|verizon|spectrum|charter|cox|frontier|centurylink|optimum|softbank|biglobe|hinet|chunghwa|seednet|singtel|starhub|unifi|maxis|telstra|optus|rogers|telus|shaw|virginmedia|talktalk|telekom|movistar|kpn|ziggo|telenor|telia|elisa)([^a-z]|$)/i],
+    [40, /原生|native|(^|[^a-z])isp([^a-z]|$)/i],
+    [20, /专线|iepl|iplc/i],
+    [-80, /机房|数据中心|广播|datacenter|data\s*center|hosting|broadcast|(^|[^a-z])(vultr|digitalocean|linode|hetzner|ovh|amazonaws|azure|oraclecloud|aliyun|tencentcloud|bandwagon|dmit|racknerd|buyvm|hostdare|leaseweb|contabo|netcup|scaleway|upcloud|kamatera|hostinger|psychz|quadranet|colocrossing|sharktech|vps|cloud)([^a-z]|$)/i]
+  ];
+  const aiQualityScore = (name) => {
+    const haystack = name + " " + (aiServerByName.get(name) || "");
+    let score = 0;
+    for (const [points, re] of aiScoreRules) if (re.test(haystack)) score += points;
+    return score;
+  };
   // 地区 AI 友好度排序：直接复用 regions 的关键词，不再重复维护一份美国列表
   const regionKw = (g) => regions.find((r) => r.group.includes(g)).kw;
   const aiPriorityOrder = ["美国", "日本", "新加坡", "台湾", "德国"].map(regionKw);
@@ -282,10 +299,12 @@ const main = (config, profileName) => {
     const idx = aiPriorityOrder.findIndex((kws) => matchKeywords(name, kws));
     return idx === -1 ? 99 : idx;
   };
-  // 排序前预计算排名，避免比较器里反复做关键词匹配
-  const byRegion = (arr) => {
+  // 排序：质量分降序 > 地区友好度 > 名字（确定性），预计算避免比较器里反复匹配
+  const byQuality = (arr) => {
+    const scores = new Map(arr.map((n) => [n, aiQualityScore(n)]));
     const ranks = new Map(arr.map((n) => [n, getAiRank(n)]));
-    return [...arr].sort((a, b) => ranks.get(a) - ranks.get(b));
+    return [...arr].sort((a, b) =>
+      scores.get(b) - scores.get(a) || ranks.get(a) - ranks.get(b) || a.localeCompare(b));
   };
   // 台湾豁免：含 台湾/TW/Taiwan 的节点不因 "中国"/"CN"/"China" 被误排除，
   // 但修复：同时含香港/澳门/俄罗斯的节点仍排除（如"台湾 TW 香港中转"）
@@ -296,21 +315,26 @@ const main = (config, profileName) => {
     return !matchKeywords(n, aiSoftExcludeKw);
   });
   const aiPool = aiCandidateNodes.length ? aiCandidateNodes : allNormal;
-  // 三层互斥过滤：家宽 / 原生 / 其他
-  const aiTier1 = byRegion(aiPool.filter((n) => matchKeywords(n, residentialKw)));
-  const aiTier2 = byRegion(aiPool.filter((n) => !matchKeywords(n, residentialKw) && matchKeywords(n, nativeKw)));
-  const aiTier3 = byRegion(aiPool.filter((n) => !matchKeywords(n, residentialKw) && !matchKeywords(n, nativeKw)));
+  // 三层互斥：家宽层(>=60，含运营商域名识别) / 原生层(20~59，原生/专线) / 其他(<20，含机房扣分)
+  const aiTier1 = byQuality(aiPool.filter((n) => aiQualityScore(n) >= 60));
+  const aiTier2 = byQuality(aiPool.filter((n) => { const s = aiQualityScore(n); return s >= 20 && s < 60; }));
+  const aiTier3 = byQuality(aiPool.filter((n) => aiQualityScore(n) < 20));
   const aiTiers = [
     { name: "🤖 AI-家宽", nodes: aiTier1 },
     { name: "🤖 AI-原生", nodes: aiTier2 },
     { name: "🤖 AI-其他", nodes: aiTier3 }
   ].filter((t) => t.nodes.length);
+  // 层内改 fallback 按质量序：选第一个能通过 AI 端点探测的最高质量节点，
+  // 探测被拒（403 等）的自动跳过；无家宽时级联降级到下一层质量最高的可用 IP。
+  // 相比 url-test 选最快，出口 IP 更稳定，不易触发 AI 风控；lazy:false 主动探测及时降级。
   const aiTierGroups = aiTiers.map((t) =>
-    createTestGroup(t.name, "url-test", t.nodes, true, aiTestUrl, { "max-failed-times": 5 })
+    createTestGroup(t.name, "fallback", t.nodes, true, aiTestUrl,
+      { "max-failed-times": 3, interval: 300, lazy: false })
   );
   const aiCascadeName = "🤖 AI 自动降级";
   const aiCascadeGroup = createTestGroup(
-    aiCascadeName, "fallback", aiTiers.map((t) => t.name), true, aiTestUrl, { "max-failed-times": 2 }
+    aiCascadeName, "fallback", aiTiers.map((t) => t.name), true, aiTestUrl,
+    { "max-failed-times": 2, interval: 300, lazy: false }
   );
   
   // ================= 6. 全局：低开销优先 =================

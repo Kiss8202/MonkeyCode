@@ -73,3 +73,11 @@
 - `mihomo-override.js`：修复版完整脚本（接口不变，仍是 `main(config, profileName)`）
 - `tests/run-tests-mihomo-override.js`：回归测试，`node tests/run-tests-mihomo-override.js [脚本路径]`
 - 本报告 `AUDIT-mihomo-override.md`
+
+## 追加改进：AI 质量评分与自动降级（2026-12-30）
+
+- 覆写阶段无法逐节点实测落地 IP（真检测需 Sub-Store + HTTP-META 在订阅层逐节点探测并查 ipapi.is 等接口打标，覆写脚本再按标签分组）。
+- 本脚本改用名字 + 服务器域名双信号评分：静态住宅(100) > 家宽/星链(80) > 运营商域名如 comcast/softbank/hinet(60) > 原生/ISP(40) > 专线(20) > 普通(0) > 机房/广播/机房商家域名如 vultr/hetzner/dmit(-80)。
+- 分层：AI-家宽(>=60) / AI-原生(20~59) / AI-其他(<20)，层内按质量分 > 地区友好度排序。
+- 层内由 url-test（选最快）改为 fallback（选第一个能通过 AI 端点探测的最高质量节点，403 自动跳过），`lazy: false`、间隔 300s；无家宽时级联自动降级到下一层质量最高的可用 IP，出口更稳定。
+- 回归测试增至 49 项，全部通过。

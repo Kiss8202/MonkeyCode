@@ -127,6 +127,28 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("中国节点不进AI", !ai.some(n => n.includes("中国")));
 }
 {
+  // AI 质量评分: 服务器域名信号 + 关键词分层 + fallback 质量序
+  const cfg = main({ proxies: [
+    node("美国 01", "vless", { server: "us1.comcast.net" }),       // 运营商域名 -> 家宽层
+    node("美国 02", "vless", { server: "la.vultr.com" }),          // 机房商家 -> 其他层末尾
+    node("美国 03 静态住宅", "vless", { server: "x.example.com" }), // 最高分排家宽层首位
+    node("美国 04 原生", "vless", { server: "y.example.com" }),     // 原生层
+    node("美国 05", "vless", { server: "z.example.com" })           // 普通 -> 其他层
+  ]});
+  const tier1 = group(cfg, "🤖 AI-家宽"), tier2 = group(cfg, "🤖 AI-原生"), tier3 = group(cfg, "🤖 AI-其他");
+  check("运营商域名节点进AI家宽层", tier1.proxies.some(n => n.includes("美国 01")), JSON.stringify(tier1.proxies));
+  check("静态住宅排家宽层首位", tier1.proxies[0].includes("静态住宅"), JSON.stringify(tier1.proxies));
+  check("原生节点进AI原生层", tier2.proxies.some(n => n.includes("美国 04")));
+  check("机房域名节点沉到其他层末尾", tier3.proxies[tier3.proxies.length - 1].includes("美国 02"), JSON.stringify(tier3.proxies));
+  check("AI层为fallback质量序而非测速", tier1.type === "fallback" && tier3.type === "fallback");
+  check("AI层主动探测lazy:false", tier1.lazy === false);
+  // 无家宽时: 级联只剩原生/其他, 仍按质量降级
+  const cfg2 = main({ proxies: [node("日本 01", "vless", { server: "tokyo.hetzner.com" }), node("日本 02 原生")] });
+  check("无家宽时不生成家宽层", !group(cfg2, "🤖 AI-家宽"));
+  check("无家宽时级联首选原生层", group(cfg2, "🤖 AI 自动降级").proxies[0] === "🤖 AI-原生",
+    JSON.stringify(group(cfg2, "🤖 AI 自动降级").proxies));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
