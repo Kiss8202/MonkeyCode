@@ -27,6 +27,14 @@ const main = (config, profileName) => {
     // PikPak：API/账号域名走代理（有地区限制，且被 geosite:cn 误判直连）；下载 CDN 在规则区单独直连
     "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me"
   ];
+  // 自定义 IP 列表：App 直连 IP（无域名）时填这里，支持单个 IP 或 CIDR 段，IPv4/IPv6 均可
+  // 例："1.2.3.4"、"1.2.3.0/24"、"2001:db8::1"、"2001:db8::/32"
+  let customProxyIpList = [
+    // "1.2.3.4",
+  ];
+  let customDirectIpList = [
+    // "5.6.7.0/24",
+  ];
   // 广告白名单：被广告规则误伤导致视频卡住/功能异常的域名填这里，直连放行且优先于广告规则
   let adWhitelist = [
     // "example-ads.com",
@@ -100,6 +108,23 @@ const main = (config, profileName) => {
   customDirectList = sanitizeDomains(customDirectList, new Set());
   customProxyList = sanitizeDomains(customProxyList, new Set(customDirectList));
   adWhitelist = sanitizeDomains(adWhitelist, new Set());
+  // IP/CIDR 校验规范化：裸 IP 补 /32 或 /128，非法条目丢弃，避免生成非法规则让内核加载失败
+  const sanitizeIps = (list) => [...new Set((Array.isArray(list) ? list : []).map((raw) => {
+    if (typeof raw !== "string") return null;
+    const [addr, prefix, ...rest] = raw.trim().split("/");
+    if (rest.length || !addr) return null;
+    const isV6 = addr.includes(":");
+    const validAddr = isV6
+      ? /^[0-9a-fA-F:]+$/.test(addr) && addr.includes("::") && !addr.includes(":::") || /^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){7}$/.test(addr)
+      : /^(\d{1,3}\.){3}\d{1,3}$/.test(addr) && addr.split(".").every((o) => +o <= 255);
+    if (!validAddr) return null;
+    const maxPrefix = isV6 ? 128 : 32;
+    const pfx = prefix === undefined ? maxPrefix : (/^\d{1,3}$/.test(prefix) ? +prefix : -1);
+    if (pfx < 0 || pfx > maxPrefix) return null;
+    return addr.toLowerCase() + "/" + pfx;
+  }).filter(Boolean))];
+  customProxyIpList = sanitizeIps(customProxyIpList);
+  customDirectIpList = sanitizeIps(customDirectIpList);
   {
     const seenDomains = new Set([...customDirectList, ...customProxyList]);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
@@ -604,6 +629,9 @@ const main = (config, profileName) => {
     // PikPak 下载 CDN 直连跑满带宽（不封大陆 IP），须排在自定义代理之前
     "DOMAIN-REGEX,^dl-[a-z0-9-]+\\.mypikpak\\.(com|net)$,DIRECT",
     ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),
+    // 自定义 IP：排在 GEOSITE/CN_IP 直连之前，IP 直连的 App 也能强制走代理/直连
+    ...customProxyIpList.map((ip) => (ip.includes(":") ? "IP-CIDR6," : "IP-CIDR,") + ip + ",🌍 总出口,no-resolve"),
+    ...customDirectIpList.map((ip) => (ip.includes(":") ? "IP-CIDR6," : "IP-CIDR,") + ip + ",DIRECT,no-resolve"),
     // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
     // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
     // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名

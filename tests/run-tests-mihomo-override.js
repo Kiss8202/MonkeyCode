@@ -196,6 +196,21 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("PikPak域名DNS走海外DoH", !!cfg.dns["nameserver-policy"]["+.mypikpak.com"]);
 }
 {
+  // 自定义 IP 列表（注入测试值后重新加载脚本）
+  let injected = code
+    .replace("let customProxyIpList = [", 'let customProxyIpList = ["1.2.3.4","2001:db8::/32","999.1.1.1","1.2.3.4/33",')
+    .replace("let customDirectIpList = [", 'let customDirectIpList = ["5.6.7.0/24",');
+  const main2 = new Function(injected + "\nreturn main;")();
+  const cfg = main2({ proxies: [node("美国 01")] });
+  check("裸IPv4生成/32代理规则", cfg.rules.includes("IP-CIDR,1.2.3.4/32,🌍 总出口,no-resolve"));
+  check("IPv6段生成IP-CIDR6规则", cfg.rules.includes("IP-CIDR6,2001:db8::/32,🌍 总出口,no-resolve"));
+  check("直连IP段生成DIRECT规则", cfg.rules.includes("IP-CIDR,5.6.7.0/24,DIRECT,no-resolve"));
+  check("非法IP被丢弃", !cfg.rules.some(r => r.includes("999.1.1.1") || r.includes("/33")));
+  const idxIp = cfg.rules.findIndex(r => r.startsWith("IP-CIDR,1.2.3.4"));
+  const idxCnIp = cfg.rules.indexOf("RULE-SET,CN_IP,DIRECT,no-resolve");
+  check("自定义IP排在CN_IP直连之前", idxIp > -1 && idxIp < idxCnIp);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
