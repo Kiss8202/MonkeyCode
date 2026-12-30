@@ -189,26 +189,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 {
   const cfg = main({ proxies: [node("美国 01")] });
   const idxDl = cfg.rules.findIndex(r => r.includes("dl-[a-z0-9-]"));
-  const idxApi = cfg.rules.indexOf("DOMAIN-SUFFIX,mypikpak.com,🌍 总出口");
   const idxCn = cfg.rules.indexOf("GEOSITE,cn,DIRECT");
-  check("PikPak API走代理且排在geosite:cn之前", idxApi > -1 && idxApi < idxCn, `api=${idxApi} cn=${idxCn}`);
-  check("PikPak下载CDN直连且排在代理规则之前", idxDl > -1 && idxDl < idxApi, `dl=${idxDl} api=${idxApi}`);
-  check("PikPak域名DNS走海外DoH", !!cfg.dns["nameserver-policy"]["+.mypikpak.com"]);
-}
-{
-  // 自定义 IP 列表（注入测试值后重新加载脚本）
-  let injected = code
-    .replace("let customProxyIpList = [", 'let customProxyIpList = ["1.2.3.4","2001:db8::/32","999.1.1.1","1.2.3.4/33",')
-    .replace("let customDirectIpList = [", 'let customDirectIpList = ["5.6.7.0/24",');
-  const main2 = new Function(injected + "\nreturn main;")();
-  const cfg = main2({ proxies: [node("美国 01")] });
-  check("裸IPv4生成/32代理规则", cfg.rules.includes("IP-CIDR,1.2.3.4/32,🌍 总出口,no-resolve"));
-  check("IPv6段生成IP-CIDR6规则", cfg.rules.includes("IP-CIDR6,2001:db8::/32,🌍 总出口,no-resolve"));
-  check("直连IP段生成DIRECT规则", cfg.rules.includes("IP-CIDR,5.6.7.0/24,DIRECT,no-resolve"));
-  check("非法IP被丢弃", !cfg.rules.some(r => r.includes("999.1.1.1") || r.includes("/33")));
-  const idxIp = cfg.rules.findIndex(r => r.startsWith("IP-CIDR,1.2.3.4"));
-  const idxCnIp = cfg.rules.indexOf("RULE-SET,CN_IP,DIRECT,no-resolve");
-  check("自定义IP排在CN_IP直连之前", idxIp > -1 && idxIp < idxCnIp);
+  check("PikPak下载CDN直连规则保留且排在geosite:cn之前", idxDl > -1 && idxDl < idxCn, `dl=${idxDl} cn=${idxCn}`);
 }
 {
   // 性能冒烟: 3000 节点

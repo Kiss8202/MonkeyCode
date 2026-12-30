@@ -1,7 +1,7 @@
 const main = (config, profileName) => {
   // 修复：config 为 null/非对象时不再抛错，退化为空配置继续生成
   if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
-  // ================= 0. 快捷自定义区：自定义直连 / 自定义代理 =================
+  // ================= 0. 快捷自定义区：自定义直连 =================
   let customDirectList = [
     // 国内常用服务兜底直连（规则集漏网时用）
     "deepseek.com",
@@ -22,18 +22,6 @@ const main = (config, profileName) => {
     "zhihu.com", "zhimg.com", "163.com", "netease.com", "weibo.com", "weibo.cn", "sinaimg.cn",
     // 百度
     "baidu.com", "bdstatic.com"
-  ];
-  let customProxyList = [
-    // PikPak：API/账号域名走代理（有地区限制，且被 geosite:cn 误判直连）；下载 CDN 在规则区单独直连
-    "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me"
-  ];
-  // 自定义 IP 列表：App 直连 IP（无域名）时填这里，支持单个 IP 或 CIDR 段，IPv4/IPv6 均可
-  // 例："1.2.3.4"、"1.2.3.0/24"、"2001:db8::1"、"2001:db8::/32"
-  let customProxyIpList = [
-    // "1.2.3.4",
-  ];
-  let customDirectIpList = [
-    // "5.6.7.0/24",
   ];
   // 广告白名单：被广告规则误伤导致视频卡住/功能异常的域名填这里，直连放行且优先于广告规则
   let adWhitelist = [
@@ -94,8 +82,8 @@ const main = (config, profileName) => {
   // ================= 1.1 自定义区输入校验 =================
   // 修复：手写域名带空格/大写/+./*. 前缀或写错格式时，原样拼进规则会让内核整份配置加载失败；
   // 这里统一规范化（去空格、转小写、去前缀）并丢弃非法条目、去重。
-  // 修复：同一域名同时出现在直连/代理/分流组时规则与 DNS policy 优先级不一致，
-  // 按 直连 > 代理 > 分流组（排前组优先）只保留一处。
+  // 修复：同一域名同时出现在直连/分流组时规则与 DNS policy 优先级不一致，
+  // 按 直连 > 分流组（排前组优先）只保留一处。
   // 修复：分流组名为空、含逗号/换行、与固定组重名或彼此重名时丢弃该组，避免生成非法规则/重名组。
   const normalizeDomain = (d) => {
     if (typeof d !== "string") return null;
@@ -106,27 +94,9 @@ const main = (config, profileName) => {
     (Array.isArray(list) ? list : []).map(normalizeDomain).filter((d) => d && !exclude.has(d))
   )];
   customDirectList = sanitizeDomains(customDirectList, new Set());
-  customProxyList = sanitizeDomains(customProxyList, new Set(customDirectList));
   adWhitelist = sanitizeDomains(adWhitelist, new Set());
-  // IP/CIDR 校验规范化：裸 IP 补 /32 或 /128，非法条目丢弃，避免生成非法规则让内核加载失败
-  const sanitizeIps = (list) => [...new Set((Array.isArray(list) ? list : []).map((raw) => {
-    if (typeof raw !== "string") return null;
-    const [addr, prefix, ...rest] = raw.trim().split("/");
-    if (rest.length || !addr) return null;
-    const isV6 = addr.includes(":");
-    const validAddr = isV6
-      ? /^[0-9a-fA-F:]+$/.test(addr) && addr.includes("::") && !addr.includes(":::") || /^[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{1,4}){7}$/.test(addr)
-      : /^(\d{1,3}\.){3}\d{1,3}$/.test(addr) && addr.split(".").every((o) => +o <= 255);
-    if (!validAddr) return null;
-    const maxPrefix = isV6 ? 128 : 32;
-    const pfx = prefix === undefined ? maxPrefix : (/^\d{1,3}$/.test(prefix) ? +prefix : -1);
-    if (pfx < 0 || pfx > maxPrefix) return null;
-    return addr.toLowerCase() + "/" + pfx;
-  }).filter(Boolean))];
-  customProxyIpList = sanitizeIps(customProxyIpList);
-  customDirectIpList = sanitizeIps(customDirectIpList);
   {
-    const seenDomains = new Set([...customDirectList, ...customProxyList]);
+    const seenDomains = new Set(customDirectList);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
     customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : [])
       .filter((g) => {
@@ -480,7 +450,6 @@ const main = (config, profileName) => {
       "geosite:private": ["system"],
       "geosite:cn": cnDoh,
       ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
-      ...Object.fromEntries(customProxyList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
       ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
@@ -626,12 +595,8 @@ const main = (config, profileName) => {
     ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     "RULE-SET,ADS,🎬 视频广告",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
-    // PikPak 下载 CDN 直连跑满带宽（不封大陆 IP），须排在自定义代理之前
+    // PikPak 下载 CDN 直连跑满带宽（不封大陆 IP）；API 域名请加进自定义分流组走代理
     "DOMAIN-REGEX,^dl-[a-z0-9-]+\\.mypikpak\\.(com|net)$,DIRECT",
-    ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),
-    // 自定义 IP：排在 GEOSITE/CN_IP 直连之前，IP 直连的 App 也能强制走代理/直连
-    ...customProxyIpList.map((ip) => (ip.includes(":") ? "IP-CIDR6," : "IP-CIDR,") + ip + ",🌍 总出口,no-resolve"),
-    ...customDirectIpList.map((ip) => (ip.includes(":") ? "IP-CIDR6," : "IP-CIDR,") + ip + ",DIRECT,no-resolve"),
     // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
     // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
     // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名
