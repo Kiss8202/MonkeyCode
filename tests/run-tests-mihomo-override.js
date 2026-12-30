@@ -1,0 +1,141 @@
+// 回归测试: node tests/run-tests-mihomo-override.js [目标脚本路径]
+// 默认测 ../mihomo-override.js; 传 ../original.js 可复现修复前失败项
+const fs = require("fs");
+const path = require("path");
+const target = process.argv[2] || path.join(__dirname, "..", "mihomo-override.js");
+const code = fs.readFileSync(target, "utf8");
+const main = new Function(code + "\nreturn main;")();
+
+let pass = 0, fail = 0;
+const failures = [];
+function check(name, cond, extra) {
+  if (cond) { pass++; }
+  else { fail++; failures.push(name + (extra ? " :: " + extra : "")); }
+}
+const node = (name, type = "vless", extra = {}) => ({ name, type, server: "example.com", port: 443, ...extra });
+const group = (cfg, name) => (cfg["proxy-groups"] || []).find((g) => g.name === name);
+const clone = (o) => JSON.parse(JSON.stringify(o));
+
+// ---------- 基础结构 ----------
+{
+  const cfg = main({ proxies: [node("香港 01"), node("US Los Angeles 01"), node("日本 Tokyo 家宽"), node("剩余流量：100G")] });
+  check("info节点被过滤", cfg.proxies.length === 3, JSON.stringify(cfg.proxies.map(p => p.name)));
+  check("节点带协议标签", cfg.proxies.every(p => /\[vless\]$/.test(p.name)));
+  check("香港地区组存在", !!group(cfg, "🇭🇰 香港节点"));
+  check("美国地区组存在", !!group(cfg, "🇺🇸 美国节点"));
+  check("总出口默认自动选择", group(cfg, "🌍 总出口").proxies[0] === "♻️ 自动选择");
+  check("规则以MATCH结尾", cfg.rules[cfg.rules.length - 1] === "MATCH,🐟 漏网之鱼");
+  check("AI家宽层含日本家宽节点", (group(cfg, "🤖 AI-家宽") || {}).proxies?.some(n => n.includes("Tokyo")));
+  check("香港节点不进AI候选", !group(cfg, "🤖 智能 AI").proxies.some(n => n.includes("香港")));
+  check("TCP节点时拦截QUIC", cfg.rules.some(r => r.includes("NETWORK,udp") && r.includes("443")));
+}
+{
+  const cfg = main({ proxies: [node("美国 01", "hysteria2")] });
+  check("UDP系节点时不拦截QUIC", !cfg.rules.some(r => r.includes("NETWORK,udp")));
+}
+{
+  const cfg = main({ proxies: [] });
+  check("空订阅不崩溃且有DIRECT兜底", group(cfg, "♻️ 自动选择").proxies.includes("DIRECT"));
+  check("空订阅不生成其他地区组", !group(cfg, "🌐 其他地区"));
+}
+
+// ---------- 修复项 ----------
+{
+  let threw = false, out;
+  try { out = main(null); } catch { threw = true; }
+  check("config为null不抛错", !threw && out && Array.isArray(out.rules));
+  try { out = main(undefined); } catch { threw = true; }
+  check("config为undefined不抛错", !threw && out && Array.isArray(out.rules));
+}
+{
+  const cfg = main({ proxies: [node("美国 01")], "allow-lan": true, "bind-address": "*", "external-controller": "192.168.1.5:9091" });
+  check("allow-lan被强制关闭", cfg["allow-lan"] === false);
+  check("external-controller非环回被锁定且保留端口", cfg["external-controller"] === "127.0.0.1:9091", cfg["external-controller"]);
+  const cfg2 = main({ proxies: [node("美国 01")], "external-controller": "127.0.0.1:9092" });
+  check("external-controller环回保留", cfg2["external-controller"] === "127.0.0.1:9092");
+  const cfg3 = main({ proxies: [node("美国 01")], "external-controller": "[::]:9093" });
+  check("external-controller通配被锁定", cfg3["external-controller"] === "127.0.0.1:9093", cfg3["external-controller"]);
+}
+{
+  // 幂等: 对已处理配置再跑一遍, 名字不应叠加标签
+  const once = main({ proxies: [node("美国 01"), node("链式代理 - 香港落地")] });
+  const names1 = once.proxies.map(p => p.name);
+  const twice = main(clone(once));
+  const names2 = twice.proxies.map(p => p.name);
+  check("重复执行幂等(名字不变)", JSON.stringify(names1) === JSON.stringify(names2), names1 + " vs " + names2);
+}
+{
+  // 重复旧名 + dialer-proxy 引用: 歧义时应回退统一前置, 而不是指向任意一个
+  const cfg = main({ proxies: [
+    node("同名", "vless"), node("同名", "trojan"),
+    node("落地A", "vless", { "dialer-proxy": "同名" })
+  ]});
+  const relay = cfg.proxies.find(p => p.name.includes("落地A"));
+  check("dialer引用歧义旧名时回退前置组", relay["dialer-proxy"] === "🚀 链式前置", relay["dialer-proxy"]);
+  // 唯一旧名正常重映射
+  const cfg2 = main({ proxies: [node("前置B"), node("落地C", "vless", { "dialer-proxy": "前置B" })] });
+  const relay2 = cfg2.proxies.find(p => p.name.includes("落地C"));
+  check("dialer唯一旧名正确重映射", relay2["dialer-proxy"] === "前置B [vless]", relay2["dialer-proxy"]);
+  // dialer-proxy: DIRECT 应保留
+  const cfg3 = main({ proxies: [node("落地D", "vless", { "dialer-proxy": "DIRECT" })] });
+  check("dialer-proxy=DIRECT保留", cfg3.proxies[0]["dialer-proxy"] === "DIRECT", cfg3.proxies[0]["dialer-proxy"]);
+}
+{
+  const cfg = main({ proxies: [node("台湾 TW 香港中转"), node("台湾 TW 01"), node("澳门 Macau 01")] });
+  const ai = group(cfg, "🤖 智能 AI").proxies;
+  check("含香港的台湾节点不进AI", !ai.some(n => n.includes("香港中转")), JSON.stringify(ai));
+  check("纯台湾节点进AI", ai.some(n => n.includes("台湾 TW 01")));
+  check("澳门节点不进AI", !ai.some(n => n.includes("Macau")), JSON.stringify(ai));
+}
+{
+  const cfg = main({ proxies: [node("故障转移-美国 01"), node("官网：example.com"), node("测试：勿用")] });
+  const names = cfg.proxies.map(p => p.name);
+  check("故障转移节点不被误杀", names.some(n => n.includes("故障转移")), JSON.stringify(names));
+  check("官网信息节点被过滤", !names.some(n => n.includes("官网")));
+  check("测试信息节点被过滤", !names.some(n => n.includes("勿用")));
+}
+{
+  const cfg = main({ proxies: [node("美国 01"), { name: "无类型节点", server: "x.com", port: 443 }] });
+  check("无type的无效节点被过滤", cfg.proxies.length === 1, JSON.stringify(cfg.proxies.map(p => p.name)));
+}
+{
+  const cfg = main({ proxies: [], "proxy-providers": { sub1: { type: "http", url: "https://example.com/sub" } } });
+  const auto = group(cfg, "♻️ 自动选择");
+  check("仅proxy-providers时自动选择组挂载use", Array.isArray(auto.use) && auto.use.includes("sub1"), JSON.stringify(auto));
+  check("仅proxy-providers时手动切换挂载use", (group(cfg, "👋 手动切换").use || []).includes("sub1"));
+}
+{
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("境外DoH含Google 8.8.8.8(非双Cloudflare)", cfg.dns.nameserver.some(s => s.includes("8.8.8.8")), JSON.stringify(cfg.dns.nameserver));
+  check("geosite:private走system而非公网DoH", JSON.stringify(cfg.dns["nameserver-policy"]["geosite:private"]).includes("system"),
+    JSON.stringify(cfg.dns["nameserver-policy"]["geosite:private"]));
+  check("设置fake-ip-range6", typeof cfg.dns["fake-ip-range6"] === "string" && cfg.dns["fake-ip-range6"].includes("/"));
+  check("DNS组有DIRECT兜底选项", group(cfg, "DNS").proxies.includes("DIRECT"));
+  const idxPrivate = cfg.rules.findIndex(r => r.startsWith("IP-CIDR,192.168."));
+  const idx853 = cfg.rules.findIndex(r => r.startsWith("DST-PORT,853"));
+  const idxStun = cfg.rules.findIndex(r => r.startsWith("DST-PORT,3478"));
+  check("私网直连规则在端口拦截之前", idxPrivate > -1 && idxPrivate < idx853 && idxPrivate < idxStun,
+    `private=${idxPrivate} 853=${idx853} stun=${idxStun}`);
+}
+{
+  // 地区代码变体与 CN2
+  const cfg = main({ proxies: [node("HKG 01"), node("SGP 01"), node("美国 CN2 01"), node("中国 CN 01")] });
+  check("HKG命中香港组", group(cfg, "🇭🇰 香港节点")?.proxies.some(n => n.includes("HKG")));
+  check("SGP命中新加坡组", group(cfg, "🇸🇬 新加坡节点")?.proxies.some(n => n.includes("SGP")));
+  const ai = group(cfg, "🤖 智能 AI").proxies;
+  check("CN2线路美国节点进AI", ai.some(n => n.includes("CN2")));
+  check("中国节点不进AI", !ai.some(n => n.includes("中国")));
+}
+{
+  // 性能冒烟: 3000 节点
+  const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
+  const t0 = Date.now();
+  const cfg = main({ proxies: many });
+  const ms = Date.now() - t0;
+  check(`3000节点处理耗时<2000ms (实际${ms}ms)`, ms < 2000 && cfg.proxies.length === 3000);
+}
+
+console.log(`目标: ${target}`);
+console.log(`通过 ${pass}, 失败 ${fail}`);
+failures.forEach(f => console.log("  FAIL: " + f));
+process.exit(fail ? 1 : 0);
