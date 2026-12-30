@@ -217,6 +217,114 @@ check "卸载后内存节点清空" "nodes=0" "$(cat "$TMP/uninst_out")"
 ( TERM=dumb; export TERM; XRAY_CMD=""; ( show_menu </dev/null >/dev/null 2>&1 ); echo "rc=$?" ) > "$TMP/menu_out"
 check "TERM=dumb show_menu EOF 正常退出" "rc=0" "$(cat "$TMP/menu_out")"
 
+# --- 真机 bug 2: 配置临时文件必须 .json 结尾 (Xray 26.x 按扩展名识别) ---
+check_true "无无扩展名配置临时文件 mktemp" "! grep -Fq 'mktemp \"\${XRAY_CONFIG_FILE}.tmp' '$SCRIPT'"
+cat > "$TMP/mock-xray" <<'EOS'
+#!/bin/bash
+# 模拟 Xray 26.x: 配置文件无 .json 扩展名直接拒绝; 内容含 BAD 时校验失败
+echo "$*" >> "$MOCK_XRAY_LOG"
+cfg=""
+while [ $# -gt 0 ]; do [ "$1" == "-c" ] && cfg="$2"; shift; done
+case "$cfg" in *.json) ;; *) echo "unsupported config file extension: $cfg" >&2; exit 1 ;; esac
+grep -q BAD "$cfg" && exit 1
+exit 0
+EOS
+chmod +x "$TMP/mock-xray"
+export MOCK_XRAY_LOG="$TMP/mock_xray.log"; : > "$MOCK_XRAY_LOG"
+XRAY_CMD="$TMP/mock-xray"
+echo '{"inbounds":[],"marker":"old"}' > "$XRAY_CONFIG_FILE"
+ctmp=$(_cfg_tmp_json)
+check_true "_cfg_tmp_json 以 .json 结尾" "[[ '$ctmp' == *.json ]]"
+check "_cfg_tmp_json 文件权限 600" "600" "$(stat -c %a "$ctmp")"
+echo '{"inbounds":[],"marker":"new"}' > "$ctmp"
+check_true "_cfg_commit_checked 成功落盘" "_cfg_commit_checked '$ctmp' >/dev/null 2>&1"
+check "落盘内容为新配置" "new" "$(jq -r .marker "$XRAY_CONFIG_FILE")"
+check_true "成功后临时目录已清理" "[ ! -e '$(dirname "$ctmp")' ]"
+check_true "mock 内核收到 .json 文件" "grep -q 'run -test -format=json -c .*config.json' '$MOCK_XRAY_LOG'"
+ctmp=$(_cfg_tmp_json); echo '{"inbounds":[],"marker":"BAD"}' > "$ctmp"
+check_false "_cfg_commit_checked 校验失败返回非0" "_cfg_commit_checked '$ctmp' >/dev/null 2>&1"
+check "失败时原配置未改动" "new" "$(jq -r .marker "$XRAY_CONFIG_FILE")"
+check_true "失败时问题配置保留供排查" "[ -f '$ctmp' ]"
+_cfg_tmp_cleanup "$ctmp"
+# cfg_commit 全链路也必须给内核 .json
+CFG_INBOUNDS='[]'; RELAY_JSON=(); DOMAIN_ROUTES=()
+: > "$MOCK_XRAY_LOG"
+check_true "cfg_commit 成功" "cfg_commit >/dev/null 2>&1"
+check_true "cfg_commit 内核收到 .json" "grep -q 'config.json' '$MOCK_XRAY_LOG'"
+
+# --- 真机 bug 1: Alpine/OpenRC 直装发行包, 不走官方 systemd 脚本 ---
+# 架构映射 (mock uname)
+for pair in "x86_64 Xray-linux-64.zip" "aarch64 Xray-linux-arm64-v8a.zip" \
+            "arm64 Xray-linux-arm64-v8a.zip" "armv7l Xray-linux-arm32-v7a.zip" \
+            "armv6l Xray-linux-arm32-v6.zip" "i686 Xray-linux-32.zip"; do
+    set -- $pair
+    got=$( MOCK_ARCH="$1"; uname() { echo "$MOCK_ARCH"; }; _xray_release_asset )
+    check "架构映射 $1" "$2" "$got"
+done
+check_false "未知架构报错" "( uname() { echo riscv64; }; _xray_release_asset >/dev/null )"
+# 版本 URL 拼装与注入防护
+check "XRAY_VERSION latest URL" "https://github.com/XTLS/Xray-core/releases/latest/download" \
+    "$( XRAY_VERSION=latest; _xray_release_base_url )"
+check "XRAY_VERSION 指定版本 URL" "https://github.com/XTLS/Xray-core/releases/download/v26.1.23" \
+    "$( XRAY_VERSION=26.1.23; _xray_release_base_url )"
+check_false "XRAY_VERSION 注入拒绝" "( XRAY_VERSION='v1.2.3;rm -rf /'; _xray_release_base_url >/dev/null )"
+
+# mock curl/unzip/uname/apk 全链路
+MOCKBIN="$TMP/mockbin"; mkdir -p "$MOCKBIN"
+export MOCK_LOG="$TMP/alpine_mock.log"
+cat > "$MOCKBIN/curl" <<'EOS'
+#!/bin/bash
+echo "curl $*" >> "$MOCK_LOG"
+out=""; url=""
+while [ $# -gt 0 ]; do
+    case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac
+done
+case "$url" in
+    *.dgst) printf 'MD5= 00\nSHA2-256= %s\nSHA2-512= 00\n' "$MOCK_DGST_SHA" > "$out" ;;
+    *.zip)  printf 'fake-zip' > "$out" ;;
+    *)      printf 'unexpected' > "$out" ;;
+esac
+EOS
+cat > "$MOCKBIN/unzip" <<'EOS'
+#!/bin/bash
+echo "unzip $*" >> "$MOCK_LOG"
+dir=""
+while [ $# -gt 0 ]; do [ "$1" == "-d" ] && dir="$2"; shift; done
+mkdir -p "$dir"
+printf '#!/bin/bash\necho "Xray 26.12.22 (mock)"\n' > "$dir/xray"; chmod +x "$dir/xray"
+echo geoip > "$dir/geoip.dat"; echo geosite > "$dir/geosite.dat"
+EOS
+printf '#!/bin/bash\necho "${MOCK_ARCH:-x86_64}"\n' > "$MOCKBIN/uname"
+printf '#!/bin/bash\necho "apk $*" >> "$MOCK_LOG"\n' > "$MOCKBIN/apk"
+chmod +x "$MOCKBIN"/*
+export MOCK_DGST_SHA=$(printf 'fake-zip' | sha256sum | awk '{print $1}')
+
+run_alpine_install() { # $1=目标根目录 $2=dgst sha
+    (
+        PATH="$MOCKBIN:$PATH"; export PATH MOCK_LOG
+        MOCK_DGST_SHA="$2"; export MOCK_DGST_SHA
+        INIT_SYSTEM="openrc"; XRAY_VERSION="latest"
+        XRAY_INSTALL_PATH_EXPECTED="$1/bin/xray"
+        XRAY_SHARE_DIR="$1/share/xray"
+        XRAY_CONFIG_DIR="$1/etc/xray"; XRAY_CONFIG_FILE="$XRAY_CONFIG_DIR/config.json"
+        XRAY_BIN_MARKER="$XRAY_CONFIG_DIR/.xray-binary.by-script"
+        install_xray_core force >/dev/null 2>&1
+    )
+}
+: > "$MOCK_LOG"
+check_true "Alpine 直装成功" "run_alpine_install '$TMP/alpine1' '$MOCK_DGST_SHA'"
+check_true "Alpine 不下载官方 install-release.sh" "! grep -q 'install-release' '$MOCK_LOG'"
+check_true "Alpine 下载对应架构 zip" "grep -q 'Xray-linux-64.zip' '$MOCK_LOG'"
+check_true "Alpine 下载 .dgst 校验" "grep -q 'Xray-linux-64.zip.dgst' '$MOCK_LOG'"
+check "Alpine xray 权限 755" "755" "$(stat -c %a "$TMP/alpine1/bin/xray")"
+check_true "Alpine geoip.dat 已装" "[ -f '$TMP/alpine1/share/xray/geoip.dat' ]"
+check_true "Alpine geosite.dat 已装" "[ -f '$TMP/alpine1/share/xray/geosite.dat' ]"
+check "Alpine 写二进制标记" "$TMP/alpine1/bin/xray" "$(cat "$TMP/alpine1/etc/xray/.xray-binary.by-script")"
+: > "$MOCK_LOG"
+check_false "Alpine dgst 校验失败中止" "run_alpine_install '$TMP/alpine2' '0000000000000000000000000000000000000000000000000000000000000000'"
+check_true "校验失败不落盘二进制" "[ ! -e '$TMP/alpine2/bin/xray' ]"
+check_true "校验失败也不走官方脚本" "! grep -q 'install-release' '$MOCK_LOG'"
+
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]

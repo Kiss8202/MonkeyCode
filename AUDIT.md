@@ -138,7 +138,7 @@
 
 ```bash
 bash -n x-install.sh        # 通过
-bash tests/run-tests.sh     # PASS=75 FAIL=0，退出码 0
+bash tests/run-tests.sh     # PASS=108 FAIL=0，退出码 0（含第 7 节真机 bug 回归）
 bash x-install.sh --help    # 退出码 0；--bogus 退出码 2
 ```
 
@@ -179,5 +179,63 @@ cfg 结构校验、inbound 双栈、持久化/中转往返与悬空清理、tag 
 ## 6. 变更文件
 
 - `x-install.sh`：上述修复（git diff 见仓库）。
-- `tests/run-tests.sh`：新增 75 项回归测试（可重复运行，不碰系统路径）。
+- `tests/run-tests.sh`：新增 108 项回归测试（可重复运行，不碰系统路径）。
 - `AUDIT.md`：本报告。
+
+## 7. 真机 bug 修复（用户 Alpine / Debian 实测反馈）
+
+### 7.1 Alpine 安装内核失败（P1）
+
+- **现象**：Alpine 上确认执行远程脚本后报
+  `error: Only Linux distributions using systemd are supported.`，安装中止。
+- **根因**：`install_xray_core` 无条件下载并执行 XTLS 官方
+  `install-release.sh`，该脚本只支持 systemd；脚本自身虽有 OpenRC 服务逻辑，
+  内核安装却没有 OpenRC 分支。
+- **修复**：`INIT_SYSTEM=openrc` 时改走 `_install_xray_core_openrc`：
+  按 `uname -m` 映射架构资产（x86_64→`Xray-linux-64.zip`、
+  aarch64/arm64→`Xray-linux-arm64-v8a.zip`、armv7l→`Xray-linux-arm32-v7a.zip`、
+  armv6l→`Xray-linux-arm32-v6.zip`、i386/i686→`Xray-linux-32.zip`，其余报错），
+  从 Xray-core GitHub Release 下载 zip 与 `.dgst`，校验其中 SHA2-256
+  （下载/校验失败中止），解压后同目录临时文件+`mv` 原子安装 `xray`
+  到 `/usr/local/bin/xray`（755），`geoip.dat`/`geosite.dat`（存在才装）
+  到 `/usr/local/share/xray/`（644），写二进制标记，再
+  `find_and_set_xray_cmd` + `check_xray_version`。`unzip` 补入 Alpine
+  基础依赖，安装函数内缺失时 `apk add --no-cache unzip` 兜底。
+  临时目录用 inner 函数包裹显式清理，不用 `trap RETURN`
+  （会被内层函数返回触发并覆盖已有 trap）。curl 保持 https/TLS 限制，
+  zip 下载 `--max-time 300`。支持 `XRAY_VERSION` 指定版本（默认 latest），
+  版本字符串白名单校验防 URL 注入。systemd 路径保持原行为。
+- **测试**：mock curl/unzip/uname/apk 全链路——openrc 时不下载
+  `install-release.sh`、架构映射 6 种+未知架构报错、版本 URL 与注入拒绝、
+  dgst 校验失败中止且不落盘、成功安装到临时目标（755/geo 文件/标记）。
+
+### 7.2 Debian 节点安装配置校验必败（P1）
+
+- **现象**：Xray 26.12.22 校验报
+  `unsupported config file extension: .../config.json.tmp.cU7yJJ`，
+  所有节点安装/删除/路由重建/出站模式切换均失败。
+- **根因**：`cfg_commit`、`delete_node`、`rebuild_route_and_outbounds`、
+  `apply_outbound_mode` 用 `mktemp "${XRAY_CONFIG_FILE}.tmp.XXXXXX"`
+  生成无扩展名临时文件；内核按扩展名识别格式，即使传 `-format=json`
+  仍拒绝。`_cfg_commit_checked` 的参数顺序
+  `run -test -format=json -c <file>` 本身正确，未改动。
+- **修复**：新增 `_cfg_tmp_json`——在配置同目录 `mktemp -d .cfg-tmp.XXXXXX`
+  （兼容 GNU/BusyBox mktemp，不依赖 `--suffix`），内放 `config.json`
+  （目录 700、文件 600）；同文件系统保证 `mv` 原子落盘。
+  `_cfg_commit_checked` 增加 `.json` 后缀防御校验，成功后清理临时目录，
+  失败仍保留问题配置供排查；各调用点 jq 失败路径改用 `_cfg_tmp_cleanup`
+  连目录一并清理。其余 mktemp（持久化/relays/OpenSSL/服务文件/官方安装脚本）
+  不经内核校验，保持不变。
+- **测试**：mock 内核模拟 26.x 扩展名拒绝——断言临时路径 `.json` 结尾、
+  权限 600、成功落盘且临时目录清理、失败原配置未动且问题配置保留、
+  `cfg_commit` 全链路给内核的也是 `.json`；静态断言无旧 mktemp 形态。
+
+### 7.3 本轮测试结果
+
+```bash
+bash -n x-install.sh        # 通过
+bash tests/run-tests.sh     # PASS=108 FAIL=0，退出码 0
+```
+
+仍未在真机 Alpine/Debian 上复测（本机无 xray 内核、按安全边界不改系统）；
+建议用户在两台机器上各装一个节点确认，并反馈结果。

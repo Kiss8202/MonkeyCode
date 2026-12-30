@@ -34,7 +34,10 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
 fi
 
 # --- 路径配置 ---
-XRAY_INSTALL_PATH_EXPECTED="/usr/local/bin/xray"
+XRAY_INSTALL_PATH_EXPECTED="${XRAY_INSTALL_PATH_EXPECTED:-/usr/local/bin/xray}"
+XRAY_SHARE_DIR="${XRAY_SHARE_DIR:-/usr/local/share/xray}"
+# OpenRC/Alpine 直装发行包时可选指定版本（latest 或如 v26.1.23）
+XRAY_VERSION="${XRAY_VERSION:-latest}"
 XRAY_CONFIG_DIR="/usr/local/etc/xray"
 XRAY_CONFIG_FILE="${XRAY_CONFIG_DIR}/config.json"
 XRAY_SERVICE_FILE="/etc/systemd/system/xray.service"
@@ -702,11 +705,12 @@ detect_system() {
         command -v curl &>/dev/null || need+=("curl")
         command -v jq &>/dev/null || need+=("jq")
         command -v openssl &>/dev/null || need+=("openssl")
+        command -v unzip &>/dev/null || need+=("unzip")
         command -v ip &>/dev/null || need+=("iproute2")
         [ -f /etc/ssl/certs/ca-certificates.crt ] || need+=("ca-certificates")
         if [ ${#need[@]} -gt 0 ]; then
             info "Alpine 基础依赖安装: ${need[*]}"
-            apk add --no-cache "${need[@]}" 2>/dev/null || apk add --no-cache bash curl jq openssl ca-certificates iproute2
+            apk add --no-cache "${need[@]}" 2>/dev/null || apk add --no-cache bash curl jq openssl unzip ca-certificates iproute2
         fi
     fi
     info "系统: $OS_TYPE | 包管理器: $PKG_MGR | 初始化: $INIT_SYSTEM"
@@ -915,8 +919,118 @@ link_ip_list() {
 }
 
 # ============================================================================
-# Xray 内核安装（官方 install-release.sh，先下载后执行，无 pipe-to-bash）
+# Xray 内核安装
+# systemd: 官方 install-release.sh（先下载后执行，无 pipe-to-bash）
+# OpenRC/Alpine: 官方脚本只支持 systemd，改为直装 Xray-core 官方发行 zip，
+#                并用同发行 .dgst 的 SHA2-256 校验后原子落盘。
 # ============================================================================
+_xray_release_asset() {
+    case "$(uname -m)" in
+        x86_64)        echo "Xray-linux-64.zip" ;;
+        aarch64|arm64) echo "Xray-linux-arm64-v8a.zip" ;;
+        armv7l)        echo "Xray-linux-arm32-v7a.zip" ;;
+        armv6l)        echo "Xray-linux-arm32-v6.zip" ;;
+        i386|i686)     echo "Xray-linux-32.zip" ;;
+        *) return 1 ;;
+    esac
+}
+
+# 输出发行下载基址；XRAY_VERSION 只接受 latest 或 vX.Y.Z 形态，防 URL 注入
+_xray_release_base_url() {
+    local ver="${XRAY_VERSION:-latest}"
+    if [ "$ver" == "latest" ]; then
+        echo "https://github.com/XTLS/Xray-core/releases/latest/download"
+        return 0
+    fi
+    [[ "$ver" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]] || return 1
+    case "$ver" in v*) ;; *) ver="v${ver}" ;; esac
+    echo "https://github.com/XTLS/Xray-core/releases/download/${ver}"
+}
+
+_sha256_of_file() {
+    if command -v sha256sum &>/dev/null; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        openssl dgst -sha256 "$1" 2>/dev/null | awk '{print $NF}'
+    fi
+}
+
+# 同目录临时文件 + mv 原子安装（目标目录不存在时创建）
+_atomic_install_file() {
+    local src="$1" dst="$2" mode="$3" d tmp
+    d=$(dirname "$dst")
+    mkdir -p "$d" || return 1
+    tmp=$(mktemp "${d}/.xray-install.tmp.XXXXXX") || return 1
+    if ! cp -f "$src" "$tmp"; then rm -f "$tmp"; return 1; fi
+    chmod "$mode" "$tmp" || { rm -f "$tmp"; return 1; }
+    mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+    return 0
+}
+
+_install_xray_core_openrc_inner() {
+    local tmpdir="$1" asset base zip dgst want_sha got_sha
+    asset=$(_xray_release_asset) || { error "不支持的 CPU 架构: $(uname -m)（Alpine 直装仅支持 x86_64/aarch64/armv7l/armv6l/i386/i686）。"; return 1; }
+    base=$(_xray_release_base_url) || { error "XRAY_VERSION 非法: ${XRAY_VERSION}（应为 latest 或如 v26.1.23）。"; return 1; }
+    if ! command -v unzip &>/dev/null; then
+        info "安装 unzip（解压 Xray 发行包）..."
+        apk add --no-cache unzip || { error "unzip 安装失败，请手动执行: apk add --no-cache unzip"; return 1; }
+    fi
+    zip="${tmpdir}/${asset}"; dgst="${zip}.dgst"
+    info "Alpine/OpenRC: 下载 Xray 官方发行包 ${asset}（${XRAY_VERSION:-latest}）..."
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 300 "${base}/${asset}" -o "$zip"; then
+        error "下载 Xray 发行包失败: ${base}/${asset}"; return 1
+    fi
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 "${base}/${asset}.dgst" -o "$dgst"; then
+        error "下载校验文件失败: ${base}/${asset}.dgst"; return 1
+    fi
+    want_sha=$(awk -F'=' '/^SHA2-256[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print tolower($2); exit}' "$dgst")
+    if ! [[ "$want_sha" =~ ^[0-9a-f]{64}$ ]]; then
+        error "校验文件 ${asset}.dgst 中未找到有效的 SHA2-256，已中止安装。"; return 1
+    fi
+    got_sha=$(_sha256_of_file "$zip"); got_sha="${got_sha,,}"
+    if [ "$got_sha" != "$want_sha" ]; then
+        error "Xray 发行包 SHA2-256 校验失败，已中止安装。"
+        error " 期望: $want_sha"
+        error " 实际: ${got_sha:-获取失败}"
+        return 1
+    fi
+    info "发行包 SHA2-256 校验通过: $got_sha"
+    mkdir -p "${tmpdir}/extract" || return 1
+    if ! unzip -o -q "$zip" -d "${tmpdir}/extract"; then
+        error "解压 Xray 发行包失败。"; return 1
+    fi
+    [ -f "${tmpdir}/extract/xray" ] || { error "发行包内未找到 xray 二进制。"; return 1; }
+    _atomic_install_file "${tmpdir}/extract/xray" "$XRAY_INSTALL_PATH_EXPECTED" 755 \
+        || { error "安装 xray 到 ${XRAY_INSTALL_PATH_EXPECTED} 失败。"; return 1; }
+    local dat
+    for dat in geoip.dat geosite.dat; do
+        if [ -f "${tmpdir}/extract/${dat}" ]; then
+            _atomic_install_file "${tmpdir}/extract/${dat}" "${XRAY_SHARE_DIR}/${dat}" 644 \
+                || { error "安装 ${dat} 到 ${XRAY_SHARE_DIR} 失败。"; return 1; }
+        fi
+    done
+    find_and_set_xray_cmd
+    [ -n "$XRAY_CMD" ] || { error "安装后仍找不到 xray 命令，请检查 PATH。"; return 1; }
+    mkdir -p "$XRAY_CONFIG_DIR" || return 1
+    printf '%s\n' "$XRAY_CMD" > "$XRAY_BIN_MARKER" || return 1
+    check_xray_version
+    success "Xray 安装/更新成功（Alpine 直装）。"
+    return 0
+}
+
+_install_xray_core_openrc() {
+    local tmpdir rc
+    tmpdir=$(mktemp -d) || { error "创建临时目录失败。"; return 1; }
+    # 不用 trap RETURN：它会被内层函数返回触发并覆盖已有 trap；
+    # 显式包裹 inner，保证任何返回路径都清理临时目录。
+    _install_xray_core_openrc_inner "$tmpdir"; rc=$?
+    case "$tmpdir" in
+        /tmp/*|"${TMPDIR:-/tmp}"/*) rm -rf "$tmpdir" ;;
+        *) warn "临时目录路径异常，未自动清理: $tmpdir" ;;
+    esac
+    return $rc
+}
+
 install_xray_core() {
     local force="${1:-false}"
     if [ "$force" != "true" ] && [ "$force" != "force" ] && { [ -x "$XRAY_INSTALL_PATH_EXPECTED" ] || command -v xray &>/dev/null; }; then
@@ -926,6 +1040,11 @@ install_xray_core() {
         check_xray_version
         info "如需强制更新，请用「系统维护 → 更新内核」。"
         return 0
+    fi
+    if [ "$INIT_SYSTEM" == "openrc" ]; then
+        # 官方 install-release.sh 只支持 systemd，Alpine 必须直装发行包
+        _install_xray_core_openrc
+        return $?
     fi
     info "正在安装/更新 Xray（官方稳定版）..."
     local url="https://github.com/XTLS/Xray-install/raw/main/install-release.sh" tmp
@@ -1293,9 +1412,42 @@ _direct_outbound_json() {
     esac
 }
 
+# 内核按扩展名识别配置格式：临时配置必须以 .json 结尾，否则即使传
+# -format=json，Xray 26.x 仍报 unsupported config file extension。
+# GNU/BusyBox mktemp 都不保证支持 --suffix 或 XXXXXX 后带后缀的模板，
+# 故在配置同目录建随机临时目录、内放 config.json：同文件系统保证 mv 原子，
+# 目录 700 + 文件 600；校验失败时整目录保留供排查。
+_cfg_tmp_json() {
+    local cfg_dir d
+    cfg_dir=$(dirname "$XRAY_CONFIG_FILE")
+    mkdir -p "$cfg_dir" || return 1
+    d=$(mktemp -d "${cfg_dir}/.cfg-tmp.XXXXXX") || return 1
+    chmod 700 "$d" 2>/dev/null || true
+    : > "${d}/config.json" || { rm -rf "$d"; return 1; }
+    chmod 600 "${d}/config.json" || { rm -rf "$d"; return 1; }
+    printf '%s\n' "${d}/config.json"
+}
+
+# 清理 _cfg_tmp_json 产生的临时文件及其临时目录（仅认本脚本的目录形态）
+_cfg_tmp_cleanup() {
+    local tmp="$1" d
+    [ -n "$tmp" ] || return 0
+    rm -f "$tmp"
+    d=$(dirname "$tmp")
+    case "$d" in
+        "$(dirname "$XRAY_CONFIG_FILE")"/.cfg-tmp.*) rmdir "$d" 2>/dev/null || true ;;
+    esac
+    return 0
+}
+
 # 先校验后落盘：内核 check 通过才备份原配置并原子替换；失败保留问题配置供排查
+# 参数顺序 run -test -format=json -c <file> 为 Xray 官方用法，勿调换。
 _cfg_commit_checked() {
     local tmp="$1"
+    case "$tmp" in
+        *.json) ;;
+        *) error "内部错误：待校验配置不是 .json 文件: $tmp"; return 1 ;;
+    esac
     if ! "$XRAY_CMD" run -test -format=json -c "$tmp" >/dev/null 2>&1; then
         error "新配置未通过内核校验，原配置未改动。问题配置保留在: $tmp"
         "$XRAY_CMD" run -test -format=json -c "$tmp" 2>&1 | head -5 || true
@@ -1304,7 +1456,9 @@ _cfg_commit_checked() {
     if [ -f "$XRAY_CONFIG_FILE" ]; then
         cp -f "$XRAY_CONFIG_FILE" "${XRAY_CONFIG_FILE}.bak.$(date +%s).$$" 2>/dev/null || true
     fi
-    mv -f "$tmp" "$XRAY_CONFIG_FILE"; chmod 600 "$XRAY_CONFIG_FILE"
+    mv -f "$tmp" "$XRAY_CONFIG_FILE" || return 1
+    chmod 600 "$XRAY_CONFIG_FILE"
+    _cfg_tmp_cleanup "$tmp"
     return 0
 }
 
@@ -1386,17 +1540,17 @@ cfg_commit() {
     local ob rules tmp
     ob=$(_build_script_outbounds) || return 1
     rules=$(_relay_build_rules_json) || { error "构建路由规则失败。"; return 1; }
-    tmp=$(mktemp "${XRAY_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return 1; }
+    tmp=$(_cfg_tmp_json) || { error "创建临时文件失败。"; return 1; }
     if [ -f "$XRAY_CONFIG_FILE" ]; then
         if ! jq --argjson inb "$CFG_INBOUNDS" --argjson ob "$ob" --argjson rules "$rules" --arg ll "$loglevel" \
             ".inbounds = \$inb | .log = ((.log // {}) + {loglevel: \$ll}) | $_ROUTING_PATCH" \
             "$XRAY_CONFIG_FILE" > "$tmp" 2>/dev/null; then
-            rm -f "$tmp"; error "生成配置失败（现有配置损坏或 jq 参数有误），原配置未被破坏。"; return 1
+            _cfg_tmp_cleanup "$tmp"; error "生成配置失败（现有配置损坏或 jq 参数有误），原配置未被破坏。"; return 1
         fi
     else
         if ! jq -n --argjson inb "$CFG_INBOUNDS" --argjson ob "$ob" --argjson rules "$rules" --arg ll "$loglevel" \
             "{} | .inbounds = \$inb | .log = {loglevel: \$ll} | $_ROUTING_PATCH" > "$tmp" 2>/dev/null; then
-            rm -f "$tmp"; error "生成配置失败（jq 参数有误）。"; return 1
+            _cfg_tmp_cleanup "$tmp"; error "生成配置失败（jq 参数有误）。"; return 1
         fi
     fi
     info "校验配置文件..."
@@ -2076,15 +2230,15 @@ delete_node() {
     # 先修改配置文件并通过内核校验，成功后才更新内存状态
     if [ -f "$XRAY_CONFIG_FILE" ]; then
         [ -n "$XRAY_CMD" ] || find_and_set_xray_cmd
-        local tmp; tmp=$(mktemp "${XRAY_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return; }
+        local tmp; tmp=$(_cfg_tmp_json) || { error "创建临时文件失败。"; return; }
         if jq --arg tg "$_ptag" '.inbounds |= map(select(.tag != $tg))' "$XRAY_CONFIG_FILE" > "$tmp" 2>/dev/null; then
             if [ -n "$XRAY_CMD" ]; then
                 _cfg_commit_checked "$tmp" || { warn "新配置未通过内核校验，放弃删除。"; return; }
             else
-                mv -f "$tmp" "$XRAY_CONFIG_FILE"; chmod 600 "$XRAY_CONFIG_FILE"
+                mv -f "$tmp" "$XRAY_CONFIG_FILE"; chmod 600 "$XRAY_CONFIG_FILE"; _cfg_tmp_cleanup "$tmp"
             fi
         else
-            rm -f "$tmp" 2>/dev/null || true
+            _cfg_tmp_cleanup "$tmp"
             error "从配置文件移除该节点失败（配置可能损坏）。"; return
         fi
     fi
@@ -2888,9 +3042,9 @@ rebuild_route_and_outbounds() {
     local ob rules tmp
     ob=$(_build_script_outbounds) || return 1
     rules=$(_relay_build_rules_json) || { error "构建路由规则失败。"; return 1; }
-    tmp=$(mktemp "${XRAY_CONFIG_FILE}.tmp.XXXXXX") || return 1
+    tmp=$(_cfg_tmp_json) || return 1
     if ! jq --argjson ob "$ob" --argjson rules "$rules" "$_ROUTING_PATCH" "$XRAY_CONFIG_FILE" > "$tmp" 2>/dev/null; then
-        rm -f "$tmp" 2>/dev/null || true; error "路由重建失败，配置未被修改。"; return 1
+        _cfg_tmp_cleanup "$tmp"; error "路由重建失败，配置未被修改。"; return 1
     fi
     _cfg_commit_checked "$tmp" || return 1
     svc_restart || true; sleep 1
@@ -2942,11 +3096,11 @@ apply_outbound_mode() {
     [ -f "$XRAY_CONFIG_FILE" ] || { warn "配置文件不存在，请先安装节点"; return 1; }
     [ -n "$XRAY_CMD" ] || { error "XRAY_CMD 未设置"; return 1; }
     local nd tmp; nd=$(_direct_outbound_json)
-    tmp=$(mktemp "${XRAY_CONFIG_FILE}.tmp.XXXXXX") || return 1
+    tmp=$(_cfg_tmp_json) || return 1
     if ! jq --argjson d "$nd" '
         .outbounds = ([$d] + ((.outbounds // []) | map(select(.tag != "direct"))))
     ' "$XRAY_CONFIG_FILE" > "$tmp" 2>/dev/null; then
-        rm -f "$tmp"; error "修改配置失败"; return 1
+        _cfg_tmp_cleanup "$tmp"; error "修改配置失败"; return 1
     fi
     _cfg_commit_checked "$tmp" || return 1
     svc_restart || true; sleep 1
