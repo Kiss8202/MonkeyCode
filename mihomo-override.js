@@ -49,13 +49,10 @@ const main = (config, profileName) => {
     "yt3.ggpht.com",
     "yt4.ggpht.com",
   ] },
-    { name: "🎯 GoogLe 分流", domains: [
+    { name: "🎯 自定义分流", domains: [
       "google.com",
       "gstatic.com",
       "googleusercontent.com",
-    ] },
-    { name: "🎯 PikPak 分流", domains: [
-  "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me",
     ] },
     // { name: "🎯 自定义分流 2", domains: [
       // 以后需要时加，例如：
@@ -598,8 +595,6 @@ const main = (config, profileName) => {
     ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     "RULE-SET,ADS,🎬 视频广告",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
-    // PikPak 下载 CDN 直连跑满带宽（不封大陆 IP）；API 域名请加进自定义分流组走代理
-    "DOMAIN-REGEX,^dl-[a-z0-9-]+\\.mypikpak\\.(com|net)$,DIRECT",
     // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
     // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
     // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名

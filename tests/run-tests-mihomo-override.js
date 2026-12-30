@@ -187,12 +187,6 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     stream.proxies.includes("👋 手动切换") && stream.proxies.includes("DIRECT"));
 }
 {
-  const cfg = main({ proxies: [node("美国 01")] });
-  const idxDl = cfg.rules.findIndex(r => r.includes("dl-[a-z0-9-]"));
-  const idxCn = cfg.rules.indexOf("GEOSITE,cn,DIRECT");
-  check("PikPak下载CDN直连规则保留且排在geosite:cn之前", idxDl > -1 && idxDl < idxCn, `dl=${idxDl} cn=${idxCn}`);
-}
-{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
