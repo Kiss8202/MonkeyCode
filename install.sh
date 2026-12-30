@@ -45,6 +45,10 @@ DEFAULT_HYSTERIA_PORT="${DEFAULT_HYSTERIA_PORT:-8443}"
 DEFAULT_VLESS_TLS_PORT="${DEFAULT_VLESS_TLS_PORT:-2053}"
 DEFAULT_ANYTLS_PORT="${DEFAULT_ANYTLS_PORT:-28128}"
 DEFAULT_SOCKS5_PORT="${DEFAULT_SOCKS5_PORT:-52805}"
+for _dp in DEFAULT_REALITY_PORT DEFAULT_HYSTERIA_PORT DEFAULT_VLESS_TLS_PORT DEFAULT_ANYTLS_PORT DEFAULT_SOCKS5_PORT; do
+    [[ "${!_dp}" =~ ^[1-9][0-9]{0,4}$ ]] && (( ${!_dp} <= 65535 )) || printf -v "$_dp" '%s' "443"
+done
+unset _dp
 DEFAULT_HYSTERIA_MASQUERADE_CN="www.washington.edu"
 DEFAULT_REALITY_SNI="www.washington.edu"
 
@@ -57,6 +61,7 @@ LAST_SERVER_IP4=""
 LAST_SERVER_IP6=""
 LINK_IP_MODE="4"
 OUTBOUND_MODE="${OUTBOUND_MODE:-both}"
+case "$OUTBOUND_MODE" in v4|v6|both) ;; *) OUTBOUND_MODE="both" ;; esac
 
 # 安装过程临时变量
 LAST_HY2_PORT=""
@@ -92,10 +97,10 @@ BLUE='\033[0;34m'; MAGENTA='\033[0;35m'; CYAN='\033[0;36m'
 BOLD='\033[1m'; NC='\033[0m'
 # 非 TTY 环境（cron / pipe）降级颜色为无，避免输出控制字符
 if [ ! -t 1 ]; then RED=''; GREEN=''; YELLOW=''; BLUE=''; MAGENTA=''; CYAN=''; BOLD=''; NC=''; fi
-info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
-error()   { echo -e "${RED}[ERROR]${NC} $1"; }
-success() { echo -e "${GREEN}[OK]${NC} $1"; }
+info()    { printf '%b[INFO]%b %s\n' "$BLUE" "$NC" "$1"; }
+warn()    { printf '%b[WARN]%b %s\n' "$YELLOW" "$NC" "$1"; }
+error()   { printf '%b[ERROR]%b %s\n' "$RED" "$NC" "$1"; }
+success() { printf '%b[OK]%b %s\n' "$GREEN" "$NC" "$1"; }
 print_header() {
     echo -e "${MAGENTA}${BOLD}================================================${NC}"
     echo -e "${CYAN}${BOLD}        Sing-Box 多协议管理脚本        ${NC}"
@@ -185,6 +190,7 @@ is_public_ipv6() {
     is_ipv6_syntax "$ip" || return 1
     local -a _vg
     read -ra _vg <<< "$(_ipv6_expand_groups "$ip")"
+    [[ "${_vg[0]}" =~ ^[23] ]] || return 1                                  # 仅 2000::/3 全球单播
     [[ "${_vg[0]}" == 00* ]] && return 1                                  # 0000::/8 保留（含 :: / ::1 / ::ffff: 映射）
     [[ "${_vg[0]}" =~ ^fe[89ab][0-9a-f]$ ]] && return 1                      # fe80::/10 链路本地
     [[ "${_vg[0]}" =~ ^fe[c-f][0-9a-f]$ ]] && return 1                      # fec0::/10 站点本地（RFC 3879）
@@ -204,13 +210,15 @@ is_valid_domain() {
     local d="$1"
     [[ -n "$d" && "$d" == *.* ]] || return 1
     (( ${#d} <= 253 )) || return 1
-    [[ "$d" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ ]]
+    [[ "$d" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ ]] || return 1
+    [[ "${d##*.}" =~ ^[0-9]+$ ]] && return 1
+    return 0
 }
 # IP 或 CIDR 合法性（供域名分流 ip_cidr 值校验）：v4 八位组 ≤255、掩码 0-32；v6 掩码 0-128
 is_valid_ip_cidr() {
     local v="$1" ip="${1%/*}" mask="${1#*/}"
     if [[ "$v" == */* ]]; then
-        [[ "$mask" =~ ^[0-9]+$ ]] || return 1
+        [[ "$mask" =~ ^[0-9]{1,3}$ ]] || return 1
     else
         mask=""
     fi
@@ -225,7 +233,7 @@ is_valid_ip_cidr() {
     return 0
 }
 # 用户自定义密码安全字符集：排除会破坏持久化/URI 的字符（双引号、单引号、反斜杠、竖线、空白）
-is_safe_secret() { local re='^[^"\\|#[:space:]]+$'; [[ "$1" != *"'"* && "$1" =~ $re ]]; }
+is_safe_secret() { local re='^[^"\\|#[:space:]]+$'; (( ${#1} <= 256 )) && [[ "$1" != *"'"* && "$1" =~ $re ]]; }
 format_host_for_uri() { if is_ipv6 "$1"; then echo "[$1]"; else echo "$1"; fi; }
 url_encode() {
     # 以字节为单位迭代：LC_ALL=C 让 ${#s}/子串按单字节计数，避免多字节 UTF-8 字符被拆坏
@@ -240,27 +248,30 @@ url_encode() {
     printf '%s' "$out"
 }
 url_decode() {
-    # 只还原合法 %XX（两位十六进制）；畸形 % 原样保留
-    # %00-%1F / %7F 控制字符拒绝还原（原样保留），避免静默改写数据或产生控制字符
-    # 注意：Bash 字符串不含 NUL，%00 落入拒绝分支（dec<32）不会丢失
-    # 不做 + -> 空格 的全局替换：base64/密码中的字面 + 会被误伤（规范的百分号编码里 + 应写成 %2B）
-    local LC_ALL=C s="$1" out="" hex dec
-    while [[ "$s" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
-        hex="${BASH_REMATCH[2]}"; dec=$((16#$hex))
-        if (( dec < 32 || dec == 127 )); then
-            out+="${BASH_REMATCH[1]}%${hex}"
+    # 逐字符扫描：畸形 % 原样保留且不阻断后续合法 %XX 解码
+    # %00-%1F / %7F 控制字符拒绝还原（原样保留）；+ 不转空格（base64/密码字面 +）
+    local LC_ALL=C s="$1" out="" i c hex dec
+    for ((i=0; i<${#s}; i++)); do
+        c="${s:i:1}"
+        if [[ "$c" == "%" && "${s:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+            hex="${s:i+1:2}"; dec=$((16#$hex))
+            if (( dec < 32 || dec == 127 )); then
+                out+="%${hex}"
+            else
+                out+=$(printf "\\x${hex}")
+            fi
+            i=$((i+2))
         else
-            out+="${BASH_REMATCH[1]}$(printf "\\x${hex}")"
+            out+="$c"
         fi
-        s="${BASH_REMATCH[3]}"
     done
-    printf '%s%s' "$out" "$s"
+    printf '%s' "$out"
 }
 
 # ============================================================================
 # 密码学辅助（无 xxd 依赖）
 # ============================================================================
-hex2bin() { local h="$1" out="" i; (( ${#h} % 2 == 0 )) || { printf '%s' ''; return 1; }; for ((i=0; i<${#h}; i+=2)); do out+="\\x${h:i:2}"; done; printf '%b' "$out"; }
+hex2bin() { local h="$1" out="" i; [[ "$h" =~ ^[0-9A-Fa-f]*$ ]] && (( ${#h} % 2 == 0 )) || { printf '%s' ''; return 1; }; for ((i=0; i<${#h}; i+=2)); do out+="\\x${h:i:2}"; done; printf '%b' "$out"; }
 bin2hex() { od -An -tx1 | tr -d ' \n'; }
 # 由 Reality 私钥(base64url X25519 种子)推导公钥，用于持久化丢失后恢复
 # 注意：X25519 DER 编码在 OpenSSL 1.1.1 与 3.x 之间可能不同。
@@ -279,9 +290,9 @@ reality_pubkey_from_private() {
     hex2bin "$pubhex" | base64 | tr '+/' '-_' | tr -d '='
 }
 # 整证书 DER 的 SHA-256（hex）—— Hysteria2 官方 pinSHA256 用 hex
-cert_fp_hex() { openssl x509 -in "$1" -outform DER 2>/dev/null | openssl dgst -sha256 -binary | bin2hex; }
+cert_fp_hex() { [ -f "$1" ] || return 1; openssl x509 -in "$1" -outform DER 2>/dev/null | openssl dgst -sha256 -binary | bin2hex; }
 # 公钥 SPKI 的 SHA-256（base64）—— sing-box certificate_public_key_sha256 用 base64
-cert_spki_b64() { openssl x509 -in "$1" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64; }
+cert_spki_b64() { [ -f "$1" ] || return 1; openssl x509 -in "$1" -pubkey -noout 2>/dev/null | openssl pkey -pubin -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64; }
 # 从配置文件按 tag 取节点证书路径
 node_cert_path() {
     [ -f "$SINGBOX_CONFIG_FILE" ] || { echo ""; return; }
@@ -337,6 +348,7 @@ _port_used_in_config() {
 }
 prompt_port() {
     local msg="$1" def="$2" var="$3" proto="${4:-both}" input
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
     while true; do
         read -rp "${msg} (默认: ${def}): " input || return 1
         input="${input:-$def}"
@@ -353,6 +365,10 @@ prompt_port() {
             fi
             continue
         fi
+        if [[ "$proto" == "udp" || "$proto" == "both" ]] && _port_in_hop_range "$input"; then
+            warn "端口 ${input} 落在已有 HY2 跳跃段内，UDP 流量会被重定向劫持，请换一个端口。"
+            continue
+        fi
         if _port_used_in_config "$input" "$proto"; then
             warn "端口 ${input} 已被配置文件中现有节点占用（服务可能未运行），请换一个端口。"
             info "如需复用此端口，请先用「删除节点」移除该端口的节点。"
@@ -363,6 +379,7 @@ prompt_port() {
 }
 prompt_domain() {
     local msg="$1" def="$2" var="$3" input
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
     while true; do
         read -rp "${msg} (默认: ${def}): " input || return 1
         input="${input:-$def}"
@@ -372,12 +389,21 @@ prompt_domain() {
 }
 # 读取用户自定义密码（留空自动生成）；校验安全字符集
 prompt_secret() {
-    local msg="$1" var="$2" gen_bytes="${3:-8}" input
+    local msg="$1" var="$2" gen_bytes="${3:-16}" input
+    [[ "$var" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || return 1
     while true; do
-        read -rp "${msg} [留空自动生成]: " input || return 1
-        if [ -z "$input" ]; then input=$(openssl rand -hex "$gen_bytes"); info "已生成: $input"; fi
-        if is_safe_secret "$input"; then printf -v "$var" '%s' "$input"; break
-        else warn "密码不能包含空格、单引号、双引号、反斜杠或竖线 |，请重新输入。"; fi
+        read -rsp "${msg} [留空自动生成，输入不回显]: " input || return 1
+        echo ""
+        if [ -z "$input" ]; then input=$(openssl rand -hex "$gen_bytes"); info "已生成随机密码（将在节点信息中展示）。"; fi
+        if ! is_safe_secret "$input"; then
+            warn "密码不能包含空格、单引号、双引号、反斜杠或竖线 |，请重新输入。"; continue
+        fi
+        if (( ${#input} < 12 )); then
+            local _weak
+            read -rp "密码长度不足 12 位，公网暴露有被爆破风险。仍要使用? (y/N): " _weak || _weak="n"
+            [[ "$_weak" =~ ^[Yy]$ ]] || continue
+        fi
+        printf -v "$var" '%s' "$input"; break
     done
 }
 
@@ -387,7 +413,8 @@ prompt_secret() {
 install_script_shortcut() {
     local dir name src shortcut="/usr/local/bin/sb" legacy="/usr/local/bin/install.sh"
     dir=$(cd "$(dirname "$0")" && pwd); name=$(basename "$0"); src="${dir}/${name}"
-    if [ "$src" == "$shortcut" ]; then
+    src=$(readlink -f "$src" 2>/dev/null || echo "$src")
+    if [ "$src" == "$shortcut" ] || [ "$src" == "/usr/local/lib/sing-box-manager/sing-box-manager.sh" ]; then
         warn "不能以 sb 快捷命令自身为安装源（会造成自调用循环）。请运行原始脚本文件。"
         return 1
     fi
@@ -400,24 +427,39 @@ install_script_shortcut() {
     if [ -f "$legacy" ] && [ "$legacy" != "$src" ] && grep -q "Sing-Box 多协议管理脚本" "$legacy" 2>/dev/null; then
         info "清理历史副本 ${legacy}"; rm -f "$legacy" 2>/dev/null || true
     fi
+    if ! grep -q "Sing-Box 多协议管理脚本" "$src" 2>/dev/null; then
+        warn "源文件未包含本脚本标记，拒绝安装为 sb 快捷命令。"
+        return 1
+    fi
     # sb 经 sudo 执行：指向 root 拥有的受保护副本，避免脚本在用户可写目录被篡改后提权
     local pdir="/usr/local/lib/sing-box-manager"
     local protected="${pdir}/sing-box-manager.sh"
-    mkdir -p "$pdir"; chmod 755 "$pdir"
+    mkdir -p "$pdir" || return 1; chmod 755 "$pdir" || return 1
+    [ -L "$protected" ] && rm -f "$protected"
+    [ -L "$shortcut" ] && rm -f "$shortcut"
     if [ "$src" != "$protected" ]; then
-        cp -f "$src" "$protected"
+        local _stmp; _stmp=$(mktemp "${pdir}/.manager.XXXXXX") || return 1
+        if ! cp -f "$src" "$_stmp" || ! chmod 755 "$_stmp" || ! mv -f "$_stmp" "$protected"; then
+            rm -f "$_stmp"; error "写入受保护副本失败。"; return 1
+        fi
     fi
-    chown root:root "$pdir" "$protected" 2>/dev/null || true
+    if ! chown root:root "$pdir" "$protected" 2>/dev/null; then
+        error "无法将受保护副本设为 root 所有，已中止 sb 安装（防提权篡改）。"
+        return 1
+    fi
     chmod 755 "$protected"
     local quoted="'${protected//\'/\'\\\'\'}'"
     info "安装快捷命令 sb，指向受保护副本: ${protected}"
+    local _btmp; _btmp=$(mktemp "/usr/local/bin/.sb.XXXXXX") || return 1
     if command -v sudo &>/dev/null; then
-        printf '#!/bin/bash\nexec sudo bash %s "$@"\n' "$quoted" > "$shortcut"
+        printf '#!/bin/bash\nexec sudo bash %s "$@"\n' "$quoted" > "$_btmp"
     else
         warn "未检测到 sudo，sb 将直接以 root 运行"
-        printf '#!/bin/bash\nexec bash %s "$@"\n' "$quoted" > "$shortcut"
+        printf '#!/bin/bash\nexec bash %s "$@"\n' "$quoted" > "$_btmp"
     fi
-    chmod 755 "$shortcut"
+    chmod 755 "$_btmp"
+    chown root:root "$_btmp" 2>/dev/null || { rm -f "$_btmp"; error "无法将 sb 设为 root 所有，已中止。"; return 1; }
+    mv -f "$_btmp" "$shortcut" || { rm -f "$_btmp"; return 1; }
     success "快捷命令 sb 安装完成，之后可直接输入 sb 进入菜单。"
 }
 ensure_sb_shortcut() {
@@ -444,19 +486,20 @@ load_persistent_info() {
     [ -f "$PERSISTENT_INFO_FILE" ] || { info "未找到持久化配置信息文件。"; return; }
     local key value
     while IFS='=' read -r key value || [ -n "$key" ]; do
+        value="${value%$'\r'}"
         [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
         # 只剥离成对包裹引号，避免吞掉值本身的首尾单引号（历史 bug：abc' 被还原成 abc）
         if (( ${#value} >= 2 )) && [[ "$value" == \"*\" ]]; then value="${value:1:${#value}-2}"
         elif (( ${#value} >= 2 )) && [[ "$value" == \'*\' ]]; then value="${value:1:${#value}-2}"
         fi
         case "$key" in
-            LAST_SERVER_IP4) LAST_SERVER_IP4="$value" ;;
-            LAST_SERVER_IP6) LAST_SERVER_IP6="$value" ;;
+            LAST_SERVER_IP4) is_public_ipv4 "$value" && LAST_SERVER_IP4="$value" ;;
+            LAST_SERVER_IP6) is_public_ipv6 "$value" && LAST_SERVER_IP6="$value" ;;
             LINK_IP_MODE) LINK_IP_MODE="$value" ;;
             OUTBOUND_MODE) OUTBOUND_MODE="$value" ;;
             NODE_HY2_*)
                 local r="${key#NODE_HY2_}"; local p="${r%%_*}"; local f="${r#*_}"
-                [[ "$p" =~ ^[0-9]+$ ]] || continue
+                is_valid_port "$p" || continue
                 case "$f" in
                     PASSWORD) NODE_HY2_PASSWORD["$p"]="$value" ;;
                     OBFS) NODE_HY2_OBFS["$p"]="$value" ;;
@@ -465,7 +508,7 @@ load_persistent_info() {
                 esac ;;
             NODE_REALITY_*)
                 local r="${key#NODE_REALITY_}"; local p="${r%%_*}"; local f="${r#*_}"
-                [[ "$p" =~ ^[0-9]+$ ]] || continue
+                is_valid_port "$p" || continue
                 case "$f" in
                     UUID) NODE_REALITY_UUID["$p"]="$value" ;;
                     PUBLIC_KEY) NODE_REALITY_PUBLIC_KEY["$p"]="$value" ;;
@@ -475,7 +518,7 @@ load_persistent_info() {
                 esac ;;
             NODE_VLESS_TLS_*)
                 local r="${key#NODE_VLESS_TLS_}"; local p="${r%%_*}"; local f="${r#*_}"
-                [[ "$p" =~ ^[0-9]+$ ]] || continue
+                is_valid_port "$p" || continue
                 case "$f" in
                     UUID) NODE_VLESS_TLS_UUID["$p"]="$value" ;;
                     TYPE) NODE_VLESS_TLS_TYPE["$p"]="$value" ;;
@@ -486,26 +529,52 @@ load_persistent_info() {
                 esac ;;
             NODE_SOCKS5_*)
                 local r="${key#NODE_SOCKS5_}"; local p="${r%%_*}"; local f="${r#*_}"
-                [[ "$p" =~ ^[0-9]+$ ]] || continue
+                is_valid_port "$p" || continue
                 case "$f" in
                     USER) NODE_SOCKS5_USER["$p"]="$value" ;;
                     PASS) NODE_SOCKS5_PASS["$p"]="$value" ;;
                 esac ;;
             NODE_ANYTLS_*)
                 local r="${key#NODE_ANYTLS_}"; local p="${r%%_*}"; local f="${r#*_}"
-                [[ "$p" =~ ^[0-9]+$ ]] || continue
+                is_valid_port "$p" || continue
                 case "$f" in
                     PASSWORD) NODE_ANYTLS_PASSWORD["$p"]="$value" ;;
                     SNI) NODE_ANYTLS_SNI["$p"]="$value" ;;
                 esac ;;
         esac
     done < "$PERSISTENT_INFO_FILE"
+    case "$OUTBOUND_MODE" in v4|v6|both) ;; *) OUTBOUND_MODE="both" ;; esac
+    case "$LINK_IP_MODE" in 4|6|both) ;; *) LINK_IP_MODE="4" ;; esac
+    # HOP 值校验：畸形值会在 iptables 算术中触发 unbound/误操作，加载时剔除
+    local _hp _hv
+    for _hp in "${!NODE_HY2_HOP[@]}"; do
+        _hv="${NODE_HY2_HOP[$_hp]:-}"
+        if [[ ! "$_hv" =~ ^[0-9]+:[0-9]+$ ]] || ! is_valid_port "${_hv%%:*}" || ! is_valid_port "${_hv##*:}" || (( 10#${_hv%%:*} >= 10#${_hv##*:} )); then
+            warn "忽略畸形的 HY2 跳跃范围（端口 ${_hp}: ${_hv}）"
+            unset 'NODE_HY2_HOP[$_hp]'
+        fi
+    done
     success "配置信息加载完成。"
 }
 save_persistent_info() {
-    local _pdir _ptmp
+    local _pdir _ptmp _arr _k _v
     _pdir=$(dirname "$PERSISTENT_INFO_FILE")
-    mkdir -p "$_pdir"
+    mkdir -p "$_pdir" || return 1
+    chmod 700 "$_pdir" 2>/dev/null || true
+    for _v in "$LAST_SERVER_IP4" "$LAST_SERVER_IP6" "$LINK_IP_MODE" "$OUTBOUND_MODE"; do
+        if [[ "$_v" == *'"'* || "$_v" == *$'\n'* || "$_v" =~ [[:cntrl:]] ]]; then
+            error "持久化值含非法字符，已拒绝保存。"; return 1
+        fi
+    done
+    for _arr in NODE_HY2_PASSWORD NODE_HY2_OBFS NODE_HY2_SNI NODE_HY2_HOP NODE_REALITY_UUID NODE_REALITY_PUBLIC_KEY NODE_REALITY_SNI NODE_REALITY_SHORT_ID NODE_REALITY_FP NODE_VLESS_TLS_UUID NODE_VLESS_TLS_TYPE NODE_VLESS_TLS_SNI NODE_VLESS_TLS_PATH NODE_VLESS_TLS_SVC NODE_VLESS_TLS_CDN NODE_SOCKS5_USER NODE_SOCKS5_PASS NODE_ANYTLS_PASSWORD NODE_ANYTLS_SNI; do
+        local -n _ref="$_arr"
+        for _k in "${!_ref[@]}"; do
+            _v="${_ref[$_k]:-}"
+            if [[ "$_v" == *'"'* || "$_v" == *$'\n'* || "$_v" =~ [[:cntrl:]] ]]; then
+                error "持久化值含非法字符（${_arr}[${_k}]），已拒绝保存。"; return 1
+            fi
+        done
+    done
     _ptmp=$(mktemp "${PERSISTENT_INFO_FILE}.tmp.XXXXXX") || { error "创建持久化临时文件失败。"; return 1; }
     (
         umask 077
@@ -545,13 +614,15 @@ save_persistent_info() {
                 echo "NODE_ANYTLS_${p}_PASSWORD=\"${NODE_ANYTLS_PASSWORD[$p]}\""
                 echo "NODE_ANYTLS_${p}_SNI=\"${NODE_ANYTLS_SNI[$p]:-}\""
             done
+            echo "# end"
         } > "$_ptmp"
     ) || { rm -f "$_ptmp" 2>/dev/null || true; return 1; }
     chmod 600 "$_ptmp" 2>/dev/null || true
     mv -f "$_ptmp" "$PERSISTENT_INFO_FILE" || { rm -f "$_ptmp" 2>/dev/null || true; return 1; }
+    sync -f "$PERSISTENT_INFO_FILE" 2>/dev/null || true
 }
 check_root() {
-    if [ "$(id -u)" -ne 0 ]; then
+    if [ "$(id -u 2>/dev/null)" != "0" ]; then
         error "此脚本需要 root 权限运行。请使用 'sudo bash $0'"; exit 1
     fi
 }
@@ -569,6 +640,12 @@ detect_system() {
         if command -v apt-get &>/dev/null; then PKG_MGR="apt"
         elif command -v dnf &>/dev/null; then PKG_MGR="dnf"
         elif command -v yum &>/dev/null; then PKG_MGR="yum"; fi
+    elif command -v rc-service &>/dev/null; then
+        OS_TYPE="openrc"; INIT_SYSTEM="openrc"
+        if command -v apk &>/dev/null; then PKG_MGR="apk"
+        elif command -v apt-get &>/dev/null; then PKG_MGR="apt"
+        elif command -v dnf &>/dev/null; then PKG_MGR="dnf"
+        elif command -v yum &>/dev/null; then PKG_MGR="yum"; fi
     else
         error "不支持的初始化系统（需 systemd 或 OpenRC）"; exit 1
     fi
@@ -582,7 +659,7 @@ detect_system() {
         [ -f /etc/ssl/certs/ca-certificates.crt ] || need+=("ca-certificates")
         if [ ${#need[@]} -gt 0 ]; then
             info "Alpine 基础依赖安装: ${need[*]}"
-            apk add --no-cache "${need[@]}" 2>/dev/null || apk add --no-cache bash curl jq openssl ca-certificates iproute2
+            apk add --no-cache "${need[@]}" 2>/dev/null || apk add --no-cache bash curl jq openssl ca-certificates iproute2 || { error "Alpine 基础依赖安装失败，请检查网络/apk 源后重试。"; exit 1; }
         fi
     fi
     info "系统: $OS_TYPE | 包管理器: $PKG_MGR | 初始化: $INIT_SYSTEM"
@@ -626,7 +703,7 @@ attempt_install_package() {
     if [ "$PKG_MGR" == "apk" ]; then apk add --no-cache "$real" || return 1
     elif [ "$PKG_MGR" == "apt" ]; then
         apt-get update -y >/dev/null 2>&1 || warn "apt-get update 失败，继续尝试安装..."
-        apt-get install -y "$real" || return 1
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "$real" || return 1
     elif [ "$PKG_MGR" == "dnf" ]; then dnf install -y "$real" || return 1
     elif [ "$PKG_MGR" == "yum" ]; then yum install -y "$real" || return 1
     else error "未识别的包管理器，请手动安装 '${friendly}'。"; return 1; fi
@@ -640,6 +717,9 @@ check_dependencies() {
         command -v "$dep" &>/dev/null || { attempt_install_package "$dep" || met=false; }
     done
     $met || { error "部分核心依赖未能安装，请手动安装后重试。"; exit 1; }
+    if ! command -v ss &>/dev/null && ! command -v netstat &>/dev/null; then
+        warn "未找到 ss/netstat（iproute2），端口占用检测将仅依据配置文件，外部进程冲突可能漏检。"
+    fi
     success "核心依赖检查通过。"
 }
 check_and_prepare_qrencode() {
@@ -648,8 +728,8 @@ check_and_prepare_qrencode() {
     warn "未安装 qrencode，将无法生成二维码。"; return 1
 }
 find_and_set_singbox_cmd() {
-    if [ -x "$SINGBOX_INSTALL_PATH_EXPECTED" ]; then SINGBOX_CMD="$SINGBOX_INSTALL_PATH_EXPECTED"
-    elif command -v sing-box &>/dev/null; then SINGBOX_CMD=$(command -v sing-box)
+    if [ -f "$SINGBOX_INSTALL_PATH_EXPECTED" ] && [ -x "$SINGBOX_INSTALL_PATH_EXPECTED" ]; then SINGBOX_CMD="$SINGBOX_INSTALL_PATH_EXPECTED"
+    elif command -v sing-box &>/dev/null && [ -f "$(command -v sing-box)" ]; then SINGBOX_CMD=$(command -v sing-box)
     else SINGBOX_CMD=""; fi
     if [ -n "$SINGBOX_CMD" ]; then info "Sing-box 命令: $SINGBOX_CMD"; else warn "初始未找到 Sing-box 命令。"; fi
 }
@@ -663,7 +743,7 @@ check_singbox_version() {
     [ -n "$v" ] || return 0
     major="${v%%.*}"; minor="${v#*.}"; minor="${minor%%.*}"
     if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]]; then
-        if (( major < 1 || (major == 1 && minor < 12) )); then
+        if (( 10#$major < 1 || (10#$major == 1 && 10#$minor < 12) )); then
             warn "检测到 sing-box $v，低于 1.12。AnyTLS 与新版 DNS 格式需要 >= 1.12，建议用「更新内核」升级。"
         fi
     fi
@@ -677,7 +757,11 @@ get_server_ips() {
     local fb4="$LAST_SERVER_IP4" fb6="$LAST_SERVER_IP6"
     LAST_SERVER_IP4=""; LAST_SERVER_IP6=""
     if command -v ip &>/dev/null; then
-        local v4 v6 ip
+        local v4 v6 ip _src
+        _src=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1)
+        is_public_ipv4 "$_src" && LAST_SERVER_IP4="$_src"
+        _src=$(ip -o -6 route get 2606:4700:4700::1111 2>/dev/null | sed -n 's/.* src \([0-9a-fA-F:]*\).*/\1/p' | head -1)
+        is_public_ipv6 "$_src" && LAST_SERVER_IP6="$_src"
         v4=$(ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)
         for ip in $v4; do is_public_ipv4 "$ip" && [ -z "$LAST_SERVER_IP4" ] && LAST_SERVER_IP4="$ip"; done
         v6=$(ip -o -6 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)
@@ -744,20 +828,21 @@ link_ip_list() {
     if [[ "$LINK_IP_MODE" == "4" || "$LINK_IP_MODE" == "both" ]] && [ -n "$LAST_SERVER_IP4" ]; then echo "$LAST_SERVER_IP4"; fi
     if [[ "$LINK_IP_MODE" == "6" || "$LINK_IP_MODE" == "both" ]] && [ -n "$LAST_SERVER_IP6" ]; then echo "$LAST_SERVER_IP6"; fi
 }
-generate_random_password() { openssl rand -hex 8; }
+generate_random_password() { openssl rand -hex 16; }
 
 # ============================================================================
 # 内核安装（官方指导：默认稳定版，先下载后执行，无 pipe-to-bash）
 # ============================================================================
 install_singbox_core() {
     local force="${1:-false}"
-    if [ "$force" != "true" ] && { [ -x "$SINGBOX_INSTALL_PATH_EXPECTED" ] || command -v sing-box &>/dev/null; }; then
+    if [ "$force" != "true" ] && [ "$force" != "force" ] && { [ -x "$SINGBOX_INSTALL_PATH_EXPECTED" ] || command -v sing-box &>/dev/null; }; then
         info "Sing-box 已安装，跳过安装。"
         local drop_in="/etc/systemd/system/sing-box.service.d/10-donot_touch.conf"
         if [ -f "$drop_in" ] && [ ! -x "$SINGBOX_INSTALL_PATH_EXPECTED" ]; then
             local real; real=$(command -v sing-box 2>/dev/null || true)
             if [ -n "$real" ] && [ -x "$real" ]; then
                 info "补齐 drop-in 期望路径: 从 ${real} 复制到 ${SINGBOX_INSTALL_PATH_EXPECTED}"
+                [ -L "$SINGBOX_INSTALL_PATH_EXPECTED" ] && rm -f "$SINGBOX_INSTALL_PATH_EXPECTED"
                 cp -f "$real" "$SINGBOX_INSTALL_PATH_EXPECTED"; chmod 755 "$SINGBOX_INSTALL_PATH_EXPECTED"
                 mkdir -p "$SINGBOX_CONFIG_DIR"; printf '%s\n' "$SINGBOX_INSTALL_PATH_EXPECTED" > "$SINGBOX_BIN_MARKER"
             fi
@@ -770,17 +855,17 @@ install_singbox_core() {
     fi
     info "正在安装/更新 Sing-box（官方稳定版）..."
     local url="https://sing-box.app/install.sh" tmp
-    tmp=$(mktemp)
+    tmp=$(mktemp /tmp/.singbox-dl.XXXXXX)
     trap 'rm -f "$tmp"; trap - RETURN EXIT' RETURN
     trap 'rm -f "$tmp"' EXIT
-    if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 "$url" -o "$tmp"; then
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 10 --max-time 60 --max-filesize 1048576 "$url" -o "$tmp"; then
         error "下载 Sing-box 官方安装脚本失败。"; return 1
     fi
     # 完整性校验：设置 SINGBOX_INSTALL_SHA256 可强制校验官方安装脚本哈希
     local got_sha want_sha
     if command -v sha256sum &>/dev/null; then got_sha=$(sha256sum "$tmp" | awk '{print $1}')
     else got_sha=$(openssl dgst -sha256 "$tmp" 2>/dev/null | awk '{print $NF}'); fi
-    want_sha="${SINGBOX_INSTALL_SHA256:-}"
+    want_sha="${SINGBOX_INSTALL_SHA256:-}"; want_sha="${want_sha,,}"
     if [ -n "$want_sha" ]; then
         if [ "$got_sha" != "$want_sha" ]; then
             error "官方安装脚本 SHA256 校验失败，已中止执行。"
@@ -820,14 +905,16 @@ install_singbox_core() {
 # 生成自签证书到指定路径（含 SAN，兼容现代客户端）
 _make_self_signed() {
     local cn="$1" cert="$2" key="$3" days="${4:-3650}"
-    mkdir -p "$(dirname "$cert")"; chmod 700 "$(dirname "$cert")" 2>/dev/null || true
+    is_valid_domain "$cn" || { error "证书 CN 不是合法域名: $cn"; return 1; }
+    mkdir -p "$(dirname "$cert")" || return 1; chmod 700 "$(dirname "$cert")" || return 1
+    umask 077
     openssl ecparam -genkey -name prime256v1 -out "$key" 2>/dev/null || { error "生成 EC 密钥失败 ($key): openssl ecparam 出错。"; return 1; }
     chmod 600 "$key"
     if ! openssl req -new -x509 -days "$days" -key "$key" -out "$cert" \
         -subj "/CN=${cn}" -addext "subjectAltName=DNS:${cn}" 2>/dev/null; then
         warn "OpenSSL 不支持 -addext，改用临时配置文件生成含 SAN 的证书..."
         # 回退路径也必须有 SAN：现代客户端(Go 1.15+)忽略 CN
-        local ocfg; ocfg=$(mktemp)
+        local ocfg; ocfg=$(mktemp /tmp/.singbox-ocfg.XXXXXX)
         cat > "$ocfg" <<SANEOF
 [req]
 distinguished_name = dn
@@ -843,16 +930,29 @@ SANEOF
     fi
     chmod 600 "$cert"
 }
+# 证书可复用判定：CN 匹配 + 有 SAN + 未过期（30 天内到期也重生成）+ 证书公钥与私钥配对
+_cert_reusable() {
+    local cert="$1" key="$2" cn="$3" ecn cpub kpub
+    [ -f "$cert" ] && [ -f "$key" ] || return 1
+    ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' || true)
+    [ "$ecn" == "$cn" ] || return 1
+    openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | grep -qE "DNS:${cn//./\\.}([,[:space:]]|$)" || return 1
+    openssl x509 -in "$cert" -noout -checkend 2592000 >/dev/null 2>&1 || return 1
+    cpub=$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null) || return 1
+    kpub=$(openssl pkey -in "$key" -pubout 2>/dev/null) || return 1
+    [ -n "$cpub" ] && [ "$cpub" == "$kpub" ]
+}
 generate_hy2_cert() {
     local port="$1" cn="$2"
+    is_valid_port "$port" || { error "证书端口无效: $port"; return 1; }
+    is_valid_domain "$cn" || { error "证书 CN 不是合法域名: $cn"; return 1; }
     local dir="${HY2_CERT_ROOT}/${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
+    if _cert_reusable "$cert" "$key" "$cn"; then
+        info "复用 Hy2 端口 ${port} 现有证书 (CN=${cn})。"; return 0
+    fi
     if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' || true)
-        if [ "$ecn" == "$cn" ]; then
-            openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name" && { info "复用 Hy2 端口 ${port} 现有证书 (CN=${cn})。"; return 0; }
-        fi
-        info "Hy2 端口 ${port} 证书 CN 变化或缺少 SAN，重新生成（仅影响本端口）。"
+        info "Hy2 端口 ${port} 证书 CN 变化/缺少 SAN/已过期或临近到期/与私钥不配对，重新生成（仅影响本端口）。"
     fi
     info "为 Hysteria2 端口 ${port} 生成自签证书 (CN=${cn})..."
     _make_self_signed "$cn" "$cert" "$key" 3650 || { error "Hysteria2 证书生成失败。"; return 1; }
@@ -860,16 +960,15 @@ generate_hy2_cert() {
 }
 generate_vless_tls_cert() {
     local port="$1" cn="$2"
+    is_valid_port "$port" || { error "证书端口无效: $port"; return 1; }
+    is_valid_domain "$cn" || { error "证书 CN 不是合法域名: $cn"; return 1; }
     local dir="${VLESS_TLS_CERT_ROOT}/${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
+    if _cert_reusable "$cert" "$key" "$cn"; then
+        info "复用 VLESS+TLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0
+    fi
     if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' || true)
-        if [ "$ecn" == "$cn" ]; then
-            # 与 hy2 版保持一致：缺少 SAN 的旧证书不复用（现代客户端忽略 CN，只校验 SAN）
-            openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name" \
-                && { info "复用 VLESS+TLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0; }
-        fi
-        info "VLESS+TLS 端口 ${port} 证书 CN 变化或缺少 SAN，重新生成（仅影响本端口）。"
+        info "VLESS+TLS 端口 ${port} 证书 CN 变化/缺少 SAN/已过期或临近到期/与私钥不配对，重新生成（仅影响本端口）。"
     fi
     info "为 VLESS+TLS 端口 ${port} 生成自签证书 (CN=${cn})..."
     _make_self_signed "$cn" "$cert" "$key" 3650 || { error "VLESS+TLS 证书生成失败。"; return 1; }
@@ -878,9 +977,20 @@ generate_vless_tls_cert() {
 # AnyTLS：共享根 CA + 按端口签发服务器证书
 generate_anytls_cert() {
     local port="$1" cn="$2"
+    is_valid_port "$port" || { error "证书端口无效: $port"; return 1; }
+    is_valid_domain "$cn" || { error "证书 CN 不是合法域名: $cn"; return 1; }
     local dir="${ANYTLS_CERT_ROOT}/${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
     mkdir -p "$ANYTLS_CA_DIR" "$dir"; chmod 700 "$ANYTLS_CA_DIR" "$dir" 2>/dev/null || true
+    if [ -f "$ANYTLS_CA_KEY" ] && [ -f "$ANYTLS_CA_PEM" ]; then
+        local _capub _ckpub
+        _capub=$(openssl x509 -in "$ANYTLS_CA_PEM" -pubkey -noout 2>/dev/null || true)
+        _ckpub=$(openssl pkey -in "$ANYTLS_CA_KEY" -pubout 2>/dev/null || true)
+        if [ -z "$_capub" ] || [ "$_capub" != "$_ckpub" ] || ! openssl x509 -in "$ANYTLS_CA_PEM" -noout -checkend 2592000 >/dev/null 2>&1; then
+            warn "AnyTLS 根 CA 已过期/临近到期或与私钥不配对，将重新生成 CA（客户端需重新导入根 CA）。"
+            rm -f "$ANYTLS_CA_KEY" "$ANYTLS_CA_PEM"
+        fi
+    fi
     if [ ! -f "$ANYTLS_CA_KEY" ] || [ ! -f "$ANYTLS_CA_PEM" ]; then
         info "生成 AnyTLS 自签根 CA（10 年）..."
         openssl ecparam -genkey -name prime256v1 -out "$ANYTLS_CA_KEY" 2>/dev/null \
@@ -891,7 +1001,7 @@ generate_anytls_cert() {
             -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
             -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null; then
             # 旧 OpenSSL 不支持 -addext：用临时配置显式声明 CA 约束（Go 系客户端要求信任锚 IsCA）
-            local cacfg; cacfg=$(mktemp) || { error "创建 CA 配置临时文件失败。"; return 1; }
+            local cacfg; cacfg=$(mktemp /tmp/.singbox-cacfg.XXXXXX) || { error "创建 CA 配置临时文件失败。"; return 1; }
             cat > "$cacfg" <<CAEOF
 [req]
 distinguished_name = dn
@@ -912,11 +1022,8 @@ CAEOF
         fi
         chmod 644 "$ANYTLS_CA_PEM"
     fi
-    if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' || true)
-        if [ "$ecn" == "$cn" ] && openssl x509 -in "$cert" -noout -checkend 2592000 >/dev/null 2>&1; then
-            info "复用 AnyTLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0
-        fi
+    if _cert_reusable "$cert" "$key" "$cn" && openssl verify -CAfile "$ANYTLS_CA_PEM" "$cert" >/dev/null 2>&1; then
+        info "复用 AnyTLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0
     fi
     info "为 AnyTLS 端口 ${port} 签发服务器证书 (CN=${cn}, 3650 天)..."
     openssl ecparam -genkey -name prime256v1 -out "$key" 2>/dev/null \
@@ -977,7 +1084,7 @@ EXTEOF
     done
     if $renewed; then
         info "重启 sing-box 使新证书生效..."
-        svc_restart || true; sleep 1
+        svc_restart || true; _wait_svc_active || true
         svc_is_active && success "服务已重启。" || error "服务重启失败，请查看实时日志。"
     else
         info "没有需要续期的证书。"
@@ -1012,10 +1119,15 @@ get_listen_address() { if [ ! -f /proc/net/if_inet6 ]; then echo "0.0.0.0"; else
 # 配置文件构建（拆分：加载 → 追加 inbound → 提交；损坏即中止，保留日志级别）
 # ============================================================================
 CFG_INBOUNDS="[]"
+_cfg_tmp() {
+    local t; t=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || return 1
+    mv -f "$t" "$t.json" || { rm -f "$t"; return 1; }
+    printf '%s' "$t.json"
+}
 cfg_load_inbounds() {
     CFG_INBOUNDS="[]"
-    if [ -f "$SINGBOX_CONFIG_FILE" ]; then
-        if ! CFG_INBOUNDS=$(jq '.inbounds // []' "$SINGBOX_CONFIG_FILE" 2>/dev/null); then
+    if [ -f "$SINGBOX_CONFIG_FILE" ] && [ -s "$SINGBOX_CONFIG_FILE" ]; then
+        if ! CFG_INBOUNDS=$(jq 'if type != "object" then error("top-level not object") elif (.inbounds // []) | type != "array" then error("inbounds not array") else (.inbounds // []) end' "$SINGBOX_CONFIG_FILE" 2>/dev/null); then
             error "现有配置文件 ${SINGBOX_CONFIG_FILE} 损坏（JSON 解析失败）。"
             error "为防止丢失其他节点，已中止。请先修复或从备份恢复配置。"
             return 1
@@ -1040,12 +1152,16 @@ cfg_strip_node_json() {
 }
 add_hy2_inbound() {
     local port="$1" pass="$2" cn="$3" obfs="$4"
+    is_valid_port "$port" || { error "端口无效: $port"; return 1; }
+    is_valid_domain "$cn" || { error "SNI 不是合法域名: $cn"; return 1; }
     local cert="${HY2_CERT_ROOT}/${port}/cert.pem" key="${HY2_CERT_ROOT}/${port}/private.key"
     cfg_remove_tag "hy2-in-${port}"
     # 带宽：留空走 BBR 自适应；设置时构造合法 JSON 对象（需为正整数）
     local bw="null"
     if [[ "$HY2_UP_MBPS" =~ ^[1-9][0-9]*$ ]] && [[ "$HY2_DOWN_MBPS" =~ ^[1-9][0-9]*$ ]]; then
         bw="{\"up_mbps\":${HY2_UP_MBPS},\"down_mbps\":${HY2_DOWN_MBPS}}"
+    elif [ -n "$HY2_UP_MBPS" ] || [ -n "$HY2_DOWN_MBPS" ]; then
+        warn "HY2_UP_MBPS/HY2_DOWN_MBPS 需同时为正整数（当前 up=${HY2_UP_MBPS:-空} down=${HY2_DOWN_MBPS:-空}），已忽略带宽限制走 BBR 自适应。"
     fi
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg pass "$pass" --arg masq "https://${cn}" \
         --arg cert "$cert" --arg key "$key" --arg sni "$cn" --arg tag "hy2-in-${port}" \
@@ -1058,6 +1174,8 @@ add_hy2_inbound() {
 }
 add_reality_inbound() {
     local port="$1" uuid="$2" priv="$3" sni="$4" sid="$5"
+    is_valid_port "$port" || { error "端口无效: $port"; return 1; }
+    is_valid_domain "$sni" || { error "SNI 不是合法域名: $sni"; return 1; }
     cfg_remove_tag "vless-in-${port}"
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg uuid "$uuid" --arg sni "$sni" \
         --arg priv "$priv" --arg sid "$sid" --arg tag "vless-in-${port}" '
@@ -1067,6 +1185,9 @@ add_reality_inbound() {
 }
 add_vless_tls_inbound() {
     local port="$1" uuid="$2" tp="$3" sni="$4" path="$5" svc="$6"
+    is_valid_port "$port" || { error "端口无效: $port"; return 1; }
+    case "$tp" in ws|grpc|httpupgrade) ;; *) error "未知 VLESS+TLS transport: $tp"; return 1 ;; esac
+    is_valid_domain "$sni" || { error "SNI 不是合法域名: $sni"; return 1; }
     local cert="${VLESS_TLS_CERT_ROOT}/${port}/cert.pem" key="${VLESS_TLS_CERT_ROOT}/${port}/private.key"
     cfg_remove_tag "vless-tls-in-${port}"
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg uuid "$uuid" --arg sni "$sni" \
@@ -1084,14 +1205,17 @@ add_vless_tls_inbound() {
 }
 add_socks5_inbound() {
     local port="$1" user="$2" pass="$3"
+    is_valid_port "$port" || { error "端口无效: $port"; return 1; }
     cfg_remove_tag "socks-in-${port}"
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg u "$user" --arg p "$pass" --arg tag "socks-in-${port}" '
         . + [{type:"socks",tag:$tag,listen_port:$port,users:[{username:$u,password:$p}]}]' <<< "$CFG_INBOUNDS") || return 1
 }
 _generate_random_anytls_padding() {
     # 使用 /dev/urandom（非 $RANDOM LCG），避免可预测的 padding scheme
-    local _r
-    _r=$(( $(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ') ))
+    local _r _raw
+    _raw=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')
+    [[ "$_raw" =~ ^[0-9]+$ ]] || return 1
+    _r=$((10#$_raw))
     local stop_num=$(( (_r % 5) + 6 ))
     local scheme=("stop=${stop_num}")
     local p0_min=$(( (_r % 16) + 16 ))
@@ -1100,7 +1224,9 @@ _generate_random_anytls_padding() {
     local i min max segs
     for (( i = 1; i < stop_num; i++ )); do
         # 每行仅一个 range（避免多 range 混合 ,c 时被客户端按逗号拆分误解析）
-        _r=$(( $(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ') ))
+        _raw=$(od -An -N2 -tu2 /dev/urandom 2>/dev/null | tr -d ' ')
+        [[ "$_raw" =~ ^[0-9]+$ ]] || return 1
+        _r=$((10#$_raw))
         min=$(( (_r % 200) + 64 ))
         max=$(( min + (_r % 600) + 64 ))
         segs="${min}-${max}"
@@ -1111,6 +1237,8 @@ _generate_random_anytls_padding() {
 }
 add_anytls_inbound() {
     local port="$1" pass="$2" sni="$3"
+    is_valid_port "$port" || { error "端口无效: $port"; return 1; }
+    is_valid_domain "$sni" || { error "SNI 不是合法域名: $sni"; return 1; }
     local cert="${ANYTLS_CERT_ROOT}/${port}/cert.pem" key="${ANYTLS_CERT_ROOT}/${port}/private.key"
     cfg_remove_tag "anytls-in-${port}"
     local pad_json
@@ -1139,7 +1267,9 @@ _cfg_commit_checked() {
         return 1
     fi
     if [ -f "$SINGBOX_CONFIG_FILE" ]; then
-        cp -f "$SINGBOX_CONFIG_FILE" "${SINGBOX_CONFIG_FILE}.bak.$(date +%s)" 2>/dev/null || true
+        local _bak="${SINGBOX_CONFIG_FILE}.bak.$(date +%s).$$"
+        [ -L "$_bak" ] && rm -f "$_bak"
+        if cp -f "$SINGBOX_CONFIG_FILE" "$_bak" 2>/dev/null; then chmod 600 "$_bak" 2>/dev/null || true; info "原配置备份: $_bak"; else warn "原配置备份失败，仍继续提交。"; fi
     fi
     mv -f "$tmp" "$SINGBOX_CONFIG_FILE"; chmod 600 "$SINGBOX_CONFIG_FILE"
     return 0
@@ -1160,6 +1290,9 @@ cfg_commit() {
     [ -n "$SINGBOX_CMD" ] || { error "SINGBOX_CMD 未设置，无法校验配置。"; return 1; }
     mkdir -p "$SINGBOX_CONFIG_DIR"; chmod 700 "$SINGBOX_CONFIG_DIR"
     local listen; listen=$(get_listen_address)
+    if [ "$listen" == "::" ] && [ "$(cat /proc/sys/net/ipv6/bindv6only 2>/dev/null || echo 0)" == "1" ]; then
+        warn "检测到 net.ipv6.bindv6only=1：listen :: 将仅接受 IPv6，IPv4 链接可能连不上。建议 sysctl -w net.ipv6.bindv6only=0 后重启服务。"
+    fi
     CFG_INBOUNDS=$(jq --arg l "$listen" 'map(if .type=="tun" then . elif ((.tag // "") | test("^(hy2-in|vless-in|vless-tls-in|socks-in|anytls-in)-[0-9]+$")) then .listen=$l else . end)' <<< "$CFG_INBOUNDS") \
         || { error "规范化 listen 字段失败。"; return 1; }
     # 保留现有日志级别
@@ -1171,7 +1304,7 @@ cfg_commit() {
     ob=$(_build_script_outbounds) || return 1
     rules=$(_relay_build_rules_json "$CFG_INBOUNDS") || { error "构建路由规则失败。"; return 1; }
     # 同目录临时文件，保证 mv 为原子 rename
-    tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return 1; }
+    tmp=$(_cfg_tmp) || { error "创建临时文件失败。"; return 1; }
     # 增量 patch：只替换脚本管理的部分；保留 ntp/experimental/route.rule_set/自定义 DNS/手工出站等
     # 出站保留规则：tag 不在本次脚本出站集合，且不是脚本生成的中转 tag（socks|hy2|vless|vmess-8位hex）
     local patch='
@@ -1199,12 +1332,21 @@ cfg_commit() {
     info "校验配置文件..."
     _cfg_commit_checked "$tmp" || return 1
     success "配置语法正确。"
-    "$SINGBOX_CMD" format -c "$SINGBOX_CONFIG_FILE" -w >/dev/null 2>&1 || warn "格式化失败，但语法可能仍正确。"
+    local _fmt; _fmt=$(_cfg_tmp) || _fmt=""
+    if [ -n "$_fmt" ] && cp -f "$SINGBOX_CONFIG_FILE" "$_fmt" 2>/dev/null && "$SINGBOX_CMD" format -c "$_fmt" -w >/dev/null 2>&1 && "$SINGBOX_CMD" check -c "$_fmt" >/dev/null 2>&1; then
+        chmod 600 "$_fmt"; mv -f "$_fmt" "$SINGBOX_CONFIG_FILE"
+    else
+        [ -n "$_fmt" ] && rm -f "$_fmt"
+        warn "格式化失败或格式化后校验未通过，保留未格式化配置（语法已校验）。"
+    fi
 }
 create_systemd_service() {
     [ -n "$SINGBOX_CMD" ] || { error "SINGBOX_CMD 未设置，无法创建服务。"; return 1; }
-    hy2_hop_install_helper >/dev/null 2>&1 || true
-    local tmp; tmp=$(mktemp)
+    if ! [[ "$SINGBOX_CMD" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+        error "SINGBOX_CMD 路径含非法字符，拒绝写入服务文件: $SINGBOX_CMD"; return 1
+    fi
+    hy2_hop_install_helper >/dev/null 2>&1 || warn "HY2 跳跃 helper 安装失败，服务重启后跳跃规则不会自动恢复。"
+    local tmp; tmp=$(mktemp /tmp/.singbox-unit.XXXXXX) || return 1
     if [ "$INIT_SYSTEM" == "openrc" ]; then
         cat > "$tmp" <<EOF
 #!/sbin/openrc-run
@@ -1219,6 +1361,9 @@ respawn_max=0
 start_pre() {
     /usr/local/lib/sing-box-manager/hy2-hop.sh apply >/dev/null 2>&1 || true
 }
+stop_post() {
+    /usr/local/lib/sing-box-manager/hy2-hop.sh flush >/dev/null 2>&1 || true
+}
 depend() {
     need net
     after firewall
@@ -1226,11 +1371,17 @@ depend() {
 EOF
         if [ -f /etc/init.d/sing-box ] && cmp -s "$tmp" /etc/init.d/sing-box; then
             rm -f "$tmp"; touch /etc/init.d/sing-box.by-script 2>/dev/null || true
+            chown root:root /etc/init.d/sing-box 2>/dev/null || true; chmod 755 /etc/init.d/sing-box
             info "OpenRC 服务未变化，跳过重写。"; return 0
         fi
-        mv -f "$tmp" /etc/init.d/sing-box; chmod +x /etc/init.d/sing-box
+        if [ -f /etc/init.d/sing-box ] && [ ! -f /etc/init.d/sing-box.by-script ]; then
+            cp -f /etc/init.d/sing-box "/etc/init.d/sing-box.bak.$(date +%s)" 2>/dev/null && warn "已备份原有非本脚本 OpenRC 服务文件。"
+        fi
+        [ -L /etc/init.d/sing-box ] && rm -f /etc/init.d/sing-box
+        mv -f "$tmp" /etc/init.d/sing-box || { rm -f "$tmp"; error "写入 OpenRC 服务失败。"; return 1; }
+        chmod 755 /etc/init.d/sing-box; chown root:root /etc/init.d/sing-box 2>/dev/null || true
         touch /etc/init.d/sing-box.by-script 2>/dev/null || true
-        svc_enable
+        svc_enable || { error "OpenRC 服务开机自启设置失败。"; return 1; }
         success "OpenRC 服务已创建并设为开机自启。"
     else
         cat > "$tmp" <<EOF
@@ -1244,31 +1395,56 @@ User=root
 WorkingDirectory=${SINGBOX_CONFIG_DIR}
 ExecStartPre=-/usr/local/lib/sing-box-manager/hy2-hop.sh apply
 ExecStart=${SINGBOX_CMD} run -c ${SINGBOX_CONFIG_FILE}
+ExecStopPost=-/usr/local/lib/sing-box-manager/hy2-hop.sh flush
 Restart=on-failure
 RestartSec=10
 LimitNPROC=10000
-LimitNOFILE=1000000  # 超系统上限时 systemd 自动 clamp
+# 超系统上限时 systemd 自动 clamp
+LimitNOFILE=1000000
 
 [Install]
 WantedBy=multi-user.target
 EOF
         if [ -f "$SINGBOX_SERVICE_FILE" ] && cmp -s "$tmp" "$SINGBOX_SERVICE_FILE"; then
             rm -f "$tmp"; touch /etc/systemd/system/sing-box.service.by-script 2>/dev/null || true
+            chown root:root "$SINGBOX_SERVICE_FILE" 2>/dev/null || true; chmod 644 "$SINGBOX_SERVICE_FILE"
             info "Systemd 服务单元未变化，跳过重写。"; return 0
         fi
-        mv -f "$tmp" "$SINGBOX_SERVICE_FILE"; chmod 644 "$SINGBOX_SERVICE_FILE"
+        if [ -f "$SINGBOX_SERVICE_FILE" ] && [ ! -f /etc/systemd/system/sing-box.service.by-script ]; then
+            cp -f "$SINGBOX_SERVICE_FILE" "${SINGBOX_SERVICE_FILE}.bak.$(date +%s)" 2>/dev/null && warn "已备份原有非本脚本 systemd 服务单元。"
+        fi
+        [ -L "$SINGBOX_SERVICE_FILE" ] && rm -f "$SINGBOX_SERVICE_FILE"
+        mv -f "$tmp" "$SINGBOX_SERVICE_FILE" || { rm -f "$tmp"; error "写入 systemd 服务单元失败。"; return 1; }
+        chmod 644 "$SINGBOX_SERVICE_FILE"; chown root:root "$SINGBOX_SERVICE_FILE" 2>/dev/null || true
         touch /etc/systemd/system/sing-box.service.by-script 2>/dev/null || true
         chmod 644 /etc/systemd/system/sing-box.service.by-script 2>/dev/null || true
-        svc_daemon_reload; svc_enable
+        svc_daemon_reload || warn "systemctl daemon-reload 失败。"
+        svc_enable || { error "Systemd 服务开机自启设置失败。"; return 1; }
         success "Systemd 服务已创建并设为开机自启。"
     fi
+}
+# 轮询等待服务 active（慢启动不误报），最多约 10 秒
+_wait_svc_active() {
+    local i
+    for ((i=0; i<20; i++)); do
+        svc_is_active && return 0
+        sleep 0.5
+    done
+    svc_is_active
 }
 start_singbox_service() {
     info "正在启动 Sing-box 服务..."
     svc_restart || true
-    sleep 2
-    if svc_is_active; then success "Sing-box 服务启动成功。"
-    else error "Sing-box 服务启动失败。"; svc_log_tail 20; warn "请用「服务控制 → 查看状态」或「实时日志」排查。"; return 1; fi
+    if _wait_svc_active; then
+        success "Sing-box 服务启动成功。"
+        info "提示: 若客户端连不上，请确认云厂商安全组与本机防火墙（ufw/firewalld/iptables）已放行节点端口（Hy2 为 UDP，其余为 TCP）。"
+    else
+        error "Sing-box 服务启动失败。"; svc_log_tail 20
+        warn "请用「服务控制 → 查看状态」或「实时日志」排查。"
+        local _lb; _lb=$(ls -t "${SINGBOX_CONFIG_FILE}".bak.* 2>/dev/null | head -1)
+        [ -n "$_lb" ] && warn "如需回滚到上一份配置: cp -f '$_lb' '$SINGBOX_CONFIG_FILE' 后重启服务。"
+        return 1
+    fi
 }
 
 # ============================================================================
@@ -1277,10 +1453,11 @@ start_singbox_service() {
 gen_hy2_link() {
     local port="$1" ip="$2" h pass obfs sni link
     h=$(format_host_for_uri "$ip")
-    pass="${NODE_HY2_PASSWORD[$port]}"; obfs="${NODE_HY2_OBFS[$port]:-}"; sni="${NODE_HY2_SNI[$port]:-}"
+    pass="${NODE_HY2_PASSWORD[$port]:-}"; obfs="${NODE_HY2_OBFS[$port]:-}"; sni="${NODE_HY2_SNI[$port]:-}"
+    [ -n "$pass" ] && [ -n "$sni" ] && [ -n "$ip" ] || return 1
     # 默认只给 insecure=1（最简、全客户端兼容）
     # 需要证书 pinning 的用户，从「节点信息 → 5. 证书详情」复制 pinSHA256 手动配置
-    link="hy2://$(url_encode "$pass")@${h}:${port}?sni=${sni}&alpn=h3&insecure=1"
+    link="hy2://$(url_encode "$pass")@${h}:${port}?sni=$(url_encode "$sni")&alpn=h3&insecure=1"
     [ -n "$obfs" ] && link="${link}&obfs=salamander&obfs-password=$(url_encode "$obfs")"
     echo "${link}#Hy2-${port}-${ip}"
 }
@@ -1290,29 +1467,37 @@ gen_hy2_link() {
 # 检测 iptables 是否支持端口范围语法（--dport start:end，需 iptables >= 1.8.5）
 _iptables_supports_range() {
     local rc
-    iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+    iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
     rc=$?
     (( rc < 2 ))
 }
 _iptables_supports_range6() {
     local rc
-    ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+    ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
     rc=$?
     (( rc < 2 ))
 }
 hy2_hop_iptables_apply_one() {
     local port="$1" hop_start="$2" hop_end="$3" p
+    if ! is_valid_port "$port" || ! is_valid_port "$hop_start" || ! is_valid_port "$hop_end" || (( 10#$hop_start >= 10#$hop_end )); then
+        warn "跳跃范围无效（主端口 $port，范围 $hop_start:$hop_end），已跳过。"; return 1
+    fi
+    hop_start=$((10#$hop_start)); hop_end=$((10#$hop_end))
+    local _rc=0
+    if ! command -v iptables &>/dev/null; then
+        warn "未找到 iptables，IPv4 跳跃规则未应用。"; _rc=1
+    fi
     if command -v iptables &>/dev/null; then
         if _iptables_supports_range; then
             if ! iptables -t nat -C PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; then
                 if ! iptables -t nat -A PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; then
                     warn "iptables 规则添加失败（主端口 $port，跳跃 $hop_start:$hop_end）"
-                    return 1
+                    _rc=1
                 fi
             fi
         else
             if (( hop_end - hop_start > 100 )); then
-                warn "旧版 iptables 不支持端口范围且跨度>100（$hop_start:$hop_end），已跳过 IPv4 跳跃"
+                warn "旧版 iptables 不支持端口范围且跨度>100（$hop_start:$hop_end），已跳过 IPv4 跳跃"; _rc=1
             else
                 for (( p=hop_start; p<=hop_end; p++ )); do
                     iptables -t nat -C PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null || \
@@ -1321,14 +1506,16 @@ hy2_hop_iptables_apply_one() {
             fi
         fi
     fi
-    if command -v ip6tables &>/dev/null; then
+    if ! command -v ip6tables &>/dev/null; then
+        [ -n "${LAST_SERVER_IP6:-}" ] && { warn "未找到 ip6tables，IPv6 跳跃规则未应用。"; _rc=1; }
+    elif command -v ip6tables &>/dev/null; then
         if _iptables_supports_range6; then
             if ! ip6tables -t nat -C PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; then
-                ip6tables -t nat -A PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null || true
+                ip6tables -t nat -A PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null || { warn "ip6tables 规则添加失败，IPv6 跳跃不可用。"; _rc=1; }
             fi
         else
             if (( hop_end - hop_start > 100 )); then
-                warn "旧版 ip6tables 不支持端口范围且跨度>100，已跳过 IPv6 跳跃"
+                warn "旧版 ip6tables 不支持端口范围且跨度>100，已跳过 IPv6 跳跃"; _rc=1
             else
                 for (( p=hop_start; p<=hop_end; p++ )); do
                     ip6tables -t nat -C PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null || \
@@ -1337,37 +1524,30 @@ hy2_hop_iptables_apply_one() {
             fi
         fi
     fi
-    return 0
+    return $_rc
 }
 
 hy2_hop_iptables_remove_one() {
     local port="$1" hop_start="$2" hop_end="$3" p
-    if command -v iptables &>/dev/null; then
-        if _iptables_supports_range; then
-            while iptables -t nat -C PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; do
-                iptables -t nat -D PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null || break
-            done
-        else
+    if ! is_valid_port "$port" || ! is_valid_port "$hop_start" || ! is_valid_port "$hop_end" || (( 10#$hop_start >= 10#$hop_end )); then
+        warn "跳跃范围无效（主端口 $port，范围 $hop_start:$hop_end），已跳过清理。"; return 1
+    fi
+    hop_start=$((10#$hop_start)); hop_end=$((10#$hop_end))
+    # 范围与逐端口两种形态都尝试清理（iptables 版本变化后旧形态规则不能残留）
+    local _tool
+    for _tool in iptables ip6tables; do
+        command -v "$_tool" &>/dev/null || continue
+        while "$_tool" -t nat -C PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; do
+            "$_tool" -t nat -D PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null || break
+        done
+        if (( hop_end - hop_start <= 1000 )); then
             for (( p=hop_start; p<=hop_end; p++ )); do
-                while iptables -t nat -C PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null; do
-                    iptables -t nat -D PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null || break
+                while "$_tool" -t nat -C PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null; do
+                    "$_tool" -t nat -D PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null || break
                 done
             done
         fi
-    fi
-    if command -v ip6tables &>/dev/null; then
-        if _iptables_supports_range6; then
-            while ip6tables -t nat -C PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null; do
-                ip6tables -t nat -D PREROUTING -p udp --dport "${hop_start}:${hop_end}" -j REDIRECT --to-ports "$port" 2>/dev/null || break
-            done
-        else
-            for (( p=hop_start; p<=hop_end; p++ )); do
-                while ip6tables -t nat -C PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null; do
-                    ip6tables -t nat -D PREROUTING -p udp --dport "$p" -j REDIRECT --to-ports "$port" 2>/dev/null || break
-                done
-            done
-        fi
-    fi
+    done
     return 0
 }
 
@@ -1403,6 +1583,34 @@ gen_hy2_link_hop() {
     echo "$base" | sed -E "s|#([^#]+)$|\&mport=${hop_uri}#\1-hop|"
 }
 
+# 端口是否落入任一已有 HY2 跳跃段（exclude_port 为该段主端口时跳过）
+_port_in_hop_range() {
+    local port="$1" exclude="${2:-}" ep er es ee
+    is_valid_port "$port" || return 1
+    for ep in "${!NODE_HY2_HOP[@]}"; do
+        [ "$ep" == "$exclude" ] && continue
+        er="${NODE_HY2_HOP[$ep]:-}"; [ -n "$er" ] || continue
+        IFS=':' read -r es ee <<< "$er"
+        is_valid_port "$es" && is_valid_port "$ee" || continue
+        if (( 10#$es <= 10#$port && 10#$port <= 10#$ee )); then return 0; fi
+    done
+    return 1
+}
+# 跳跃段 [hs,he] 是否与已有 UDP/both 节点端口或本机 UDP 监听冲突；冲突时打印原因
+_hop_range_conflict() {
+    local hs="$1" he="$2" exclude="${3:-}" ep lp
+    for ep in "${!NODE_HY2_PASSWORD[@]}" "${!NODE_SOCKS5_USER[@]}"; do
+        [ "$ep" == "$exclude" ] && continue
+        if (( hs <= 10#$ep && 10#$ep <= he )); then echo "已有 UDP 节点端口 $ep"; return 0; fi
+    done
+    if command -v ss &>/dev/null; then
+        while read -r lp; do
+            [ -n "$lp" ] || continue
+            if (( hs <= 10#$lp && 10#$lp <= he )); then echo "本机 UDP 监听端口 $lp"; return 0; fi
+        done < <(ss -ulnH 2>/dev/null | awk '{print $5}' | sed -E 's/.*:([0-9]+)$/\1/' | grep -E '^[0-9]+$' || true)
+    fi
+    return 1
+}
 prompt_hop_range() {
     local main_port="$1" var="$2" yn hop_start hop_end existing_p existing_range es ee
     read -rp "是否开启 HY2 端口跳跃（UDP 端口重定向，可对抗单端口限速）? (y/N): " yn || yn="n"
@@ -1441,11 +1649,7 @@ prompt_hop_range() {
             warn "跳跃范围不能包含主端口 $main_port"; continue
         fi
         local conflict=""
-        for existing_p in "${!NODE_HY2_PASSWORD[@]}"; do
-            if (( hop_start <= 10#$existing_p && 10#$existing_p <= hop_end )); then
-                conflict="HY2 主端口 $existing_p"; break
-            fi
-        done
+        conflict=$(_hop_range_conflict "$hop_start" "$hop_end" "$main_port") || conflict=""
         if [ -n "$conflict" ]; then
             warn "跳跃范围包含已占用端口（$conflict），请重新输入"; continue
         fi
@@ -1468,6 +1672,7 @@ hy2_hop_install_helper() {
     local helper="$helper_dir/hy2-hop.sh"
     local conf_file="$PERSISTENT_INFO_FILE"
     mkdir -p "$helper_dir" || return 1
+    [ -L "$helper" ] && rm -f "$helper"
     cat > "$helper" <<HELPEOF
 #!/bin/bash
 # HY2 端口跳跃 iptables/ip6tables 规则管理（由主脚本生成，勿手动编辑）
@@ -1481,11 +1686,11 @@ apply_rules() {
     # 检测 iptables 是否支持端口范围语法（需 >= 1.8.5）
     local _range_ok=false _range6_ok=false
     if command -v iptables &>/dev/null; then
-        iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+        iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
         (( \$? < 2 )) && _range_ok=true
     fi
     if command -v ip6tables &>/dev/null; then
-        ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+        ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
         (( \$? < 2 )) && _range6_ok=true
     fi
     while IFS='=' read -r key value; do
@@ -1494,10 +1699,14 @@ apply_rules() {
         value="\${value%\"}"; value="\${value#\"}"
         [[ "\$value" =~ ^([0-9]+):([0-9]+)\$ ]] || continue
         start="\${BASH_REMATCH[1]}"; end="\${BASH_REMATCH[2]}"
+        (( 10#\$port >= 1 && 10#\$port <= 65535 && 10#\$start >= 1 && 10#\$start < 10#\$end && 10#\$end <= 65535 )) || continue
+        start=\$((10#\$start)); end=\$((10#\$end))
         if command -v iptables &>/dev/null; then
             if \$_range_ok; then
                 iptables -t nat -C PREROUTING -p udp --dport "\${start}:\${end}" -j REDIRECT --to-ports "\$port" 2>/dev/null \\
                     || iptables -t nat -A PREROUTING -p udp --dport "\${start}:\${end}" -j REDIRECT --to-ports "\$port" 2>/dev/null || true
+            elif (( end - start > 100 )); then
+                echo "旧版 iptables 不支持端口范围且跨度>100，已跳过 IPv4 跳跃" >&2
             else
                 for (( p=start; p<=end; p++ )); do
                     iptables -t nat -C PREROUTING -p udp --dport "\$p" -j REDIRECT --to-ports "\$port" 2>/dev/null \\
@@ -1509,6 +1718,8 @@ apply_rules() {
             if \$_range6_ok; then
                 ip6tables -t nat -C PREROUTING -p udp --dport "\${start}:\${end}" -j REDIRECT --to-ports "\$port" 2>/dev/null \\
                     || ip6tables -t nat -A PREROUTING -p udp --dport "\${start}:\${end}" -j REDIRECT --to-ports "\$port" 2>/dev/null || true
+            elif (( end - start > 100 )); then
+                echo "旧版 ip6tables 不支持端口范围且跨度>100，已跳过 IPv6 跳跃" >&2
             else
                 for (( p=start; p<=end; p++ )); do
                     ip6tables -t nat -C PREROUTING -p udp --dport "\$p" -j REDIRECT --to-ports "\$port" 2>/dev/null \\
@@ -1524,11 +1735,11 @@ flush_rules() {
     local key value port start end p
     local _range_ok=false _range6_ok=false
     if command -v iptables &>/dev/null; then
-        iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+        iptables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
         (( \$? < 2 )) && _range_ok=true
     fi
     if command -v ip6tables &>/dev/null; then
-        ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 2>&1
+        ip6tables -t nat -C PREROUTING -p udp --dport "59999:60000" -j REDIRECT --to-ports 59999 >/dev/null 2>&1
         (( \$? < 2 )) && _range6_ok=true
     fi
     while IFS='=' read -r key value; do
@@ -1537,6 +1748,8 @@ flush_rules() {
         value="\${value%\"}"; value="\${value#\"}"
         [[ "\$value" =~ ^([0-9]+):([0-9]+)\$ ]] || continue
         start="\${BASH_REMATCH[1]}"; end="\${BASH_REMATCH[2]}"
+        (( 10#\$port >= 1 && 10#\$port <= 65535 && 10#\$start >= 1 && 10#\$start < 10#\$end && 10#\$end <= 65535 )) || continue
+        start=\$((10#\$start)); end=\$((10#\$end))
         if command -v iptables &>/dev/null; then
             if \$_range_ok; then
                 while iptables -t nat -C PREROUTING -p udp --dport "\${start}:\${end}" -j REDIRECT --to-ports "\$port" 2>/dev/null; do
@@ -1580,24 +1793,27 @@ HELPEOF
 gen_vless_link() {
     local port="$1" ip="$2" h uuid pub sni sid fp
     h=$(format_host_for_uri "$ip")
-    uuid="${NODE_REALITY_UUID[$port]}"; pub="${NODE_REALITY_PUBLIC_KEY[$port]:-}"
+    uuid="${NODE_REALITY_UUID[$port]:-}"; pub="${NODE_REALITY_PUBLIC_KEY[$port]:-}"
     sni="${NODE_REALITY_SNI[$port]:-}"; sid="${NODE_REALITY_SHORT_ID[$port]:-}"; fp="${NODE_REALITY_FP[$port]:-chrome}"
     sid="${sid%%,*}"  # 多 short_id 时导入链接取首个（客户端任选一个有效值即可）
+    [ -n "$uuid" ] && [ -n "$pub" ] && [ -n "$sni" ] && [ -n "$ip" ] || return 1
     # pbk/sni/sid 做 URL 编码，避免标准 base64 的 +/= 被客户端误解
-    echo "vless://${uuid}@${h}:${port}?encryption=none&security=reality&sni=$(url_encode "$sni")&fp=${fp}&pbk=$(url_encode "$pub")&sid=$(url_encode "$sid")&flow=xtls-rprx-vision&type=tcp#Reality-${port}-${ip}"
+    echo "vless://${uuid}@${h}:${port}?encryption=none&security=reality&sni=$(url_encode "$sni")&fp=$(url_encode "$fp")&pbk=$(url_encode "$pub")&sid=$(url_encode "$sid")&flow=xtls-rprx-vision&type=tcp#Reality-${port}-${ip}"
 }
 # VLESS+TLS 直连：自签证书用 allowInsecure=1（sing-box/v2rayN/NekoBox 通用）
 # CDN：用 CF 真证书，不需要 insecure
 gen_vless_tls_link() {
     local port="$1" addr="$2" link_port="$3" sni="$4" mode="$5" tag="$6"
     local uuid tp path svc h link
-    uuid="${NODE_VLESS_TLS_UUID[$port]}"; tp="${NODE_VLESS_TLS_TYPE[$port]:-ws}"
+    uuid="${NODE_VLESS_TLS_UUID[$port]:-}"; tp="${NODE_VLESS_TLS_TYPE[$port]:-ws}"
+    [ -n "$uuid" ] && [ -n "$sni" ] && [ -n "$addr" ] || return 1
+    case "$tp" in ws|grpc|httpupgrade) ;; *) return 1 ;; esac
     path="${NODE_VLESS_TLS_PATH[$port]:-}"; svc="${NODE_VLESS_TLS_SVC[$port]:-}"
     h=$(format_host_for_uri "$addr")
-    link="vless://${uuid}@${h}:${link_port}?encryption=none&security=tls&sni=${sni}&fp=chrome&type=${tp}"
+    link="vless://${uuid}@${h}:${link_port}?encryption=none&security=tls&sni=$(url_encode "$sni")&fp=chrome&type=$(url_encode "$tp")"
     [ "$mode" == "direct" ] && link="${link}&allowInsecure=1"
     if [[ "$tp" == "ws" || "$tp" == "httpupgrade" ]]; then
-        link="${link}&path=$(url_encode "$path")&host=${sni}"
+        link="${link}&path=$(url_encode "$path")&host=$(url_encode "$sni")"
     elif [[ "$tp" == "grpc" ]]; then
         link="${link}&serviceName=$(url_encode "$svc")"
     fi
@@ -1606,13 +1822,15 @@ gen_vless_tls_link() {
 gen_anytls_link() {
     local port="$1" ip="$2" h pass sni
     h=$(format_host_for_uri "$ip")
-    pass="${NODE_ANYTLS_PASSWORD[$port]}"; sni="${NODE_ANYTLS_SNI[$port]:-}"
-    echo "anytls://$(url_encode "$pass")@${h}:${port}?sni=${sni}&insecure=1#AnyTLS-${port}-${ip}"
+    pass="${NODE_ANYTLS_PASSWORD[$port]:-}"; sni="${NODE_ANYTLS_SNI[$port]:-}"
+    [ -n "$pass" ] && [ -n "$sni" ] && [ -n "$ip" ] || return 1
+    echo "anytls://$(url_encode "$pass")@${h}:${port}?sni=$(url_encode "$sni")&insecure=1#AnyTLS-${port}-${ip}"
 }
 gen_socks5_link() {
     local port="$1" ip="$2" h user pass
     h=$(format_host_for_uri "$ip")
-    user="${NODE_SOCKS5_USER[$port]}"; pass="${NODE_SOCKS5_PASS[$port]:-}"
+    user="${NODE_SOCKS5_USER[$port]:-}"; pass="${NODE_SOCKS5_PASS[$port]:-}"
+    [ -n "$user" ] && [ -n "$ip" ] || return 1
     echo "socks5://$(url_encode "$user"):$(url_encode "$pass")@${h}:${port}#Socks5-${port}-${ip}"
 }
 # CDN 端口：CF 代理支持的同端口回源；非 CF 端口需 Origin Rule
@@ -1633,6 +1851,9 @@ display_and_store_config_info() {
         if check_and_prepare_qrencode; then qr_ready=true; fi
     fi
     local p ip link hop_link=""
+    if [ -z "$(link_ip_list)" ]; then
+        warn "当前没有可用的公网 IP（LINK_IP_MODE=${LINK_IP_MODE}），以下仅展示凭据、不生成导入链接。请先检测/填写公网 IP。"
+    fi
     _show_qr() {
         if $qr_ready && command -v qrencode &>/dev/null; then
             echo "二维码:"; qrencode -t ANSIUTF8 "$1" || true
@@ -1647,6 +1868,7 @@ display_and_store_config_info() {
             echo -e "SNI: ${GREEN}${NODE_HY2_SNI[$p]:-}${NC}  端口: ${GREEN}${p}${NC}"
             echo -e "密码: ${GREEN}${NODE_HY2_PASSWORD[$p]}${NC}"
             echo -e "混淆密码: ${GREEN}${NODE_HY2_OBFS[$p]:-未启用}${NC}"
+            echo -e "${YELLOW}安全提示: Hy2 链接带 insecure=1（不校验自签证书），存在中间人风险；高安全需求请在客户端配置 pinSHA256（见证书详情）。${NC}"
             while IFS= read -r ip; do
                 [ -n "$ip" ] || continue
                 link=$(gen_hy2_link "$p" "$ip") || continue
@@ -1911,7 +2133,7 @@ install_socks5() {
 }
 install_node_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 安装节点${NC}"
         echo "================================================"
@@ -2007,11 +2229,7 @@ manage_hy2_port_hop() {
                     warn "跳跃范围不能包含主端口 $target_p"; continue
                 fi
                 local conflict=""
-                for existing_p in "${!NODE_HY2_PASSWORD[@]}"; do
-                    if (( hop_start <= 10#$existing_p && 10#$existing_p <= hop_end )); then
-                        conflict="HY2 主端口 $existing_p"; break
-                    fi
-                done
+                conflict=$(_hop_range_conflict "$hop_start" "$hop_end" "$target_p") || conflict=""
                 if [ -n "$conflict" ]; then
                     warn "跳跃范围包含已占用端口（$conflict），请重新输入"; continue
                 fi
@@ -2046,7 +2264,7 @@ manage_hy2_port_hop() {
             fi
             IFS=':' read -r _os _oe <<< "$old_range"
             hy2_hop_iptables_remove_one "$target_p" "$_os" "$_oe" || true
-            unset "NODE_HY2_HOP[$target_p]"
+            unset 'NODE_HY2_HOP[$target_p]'
             hy2_hop_install_helper >/dev/null 2>&1 || true
             save_persistent_info || warn "持久化保存失败（请检查磁盘空间/权限）"
             success "已关闭 Hysteria2 端口 ${target_p} 的端口跳跃（旧规则 ${_os}:${_oe} 已清理）。"
@@ -2137,6 +2355,12 @@ modify_node_config() {
             l4_proto="both"; tag_prefix="socks-in-"; disp_mode="socks5" ;;
     esac
     old_tag="${tag_prefix}${old_port}"
+    local _match
+    _match=$(jq --arg t "$old_tag" '[.inbounds[]? | select(.tag==$t)] | length' "$SINGBOX_CONFIG_FILE" 2>/dev/null || echo 0)
+    if [ "$_match" != "1" ]; then
+        error "配置中 tag=${old_tag} 匹配数=${_match}（应为 1），状态与配置已脱节，已中止修改以免假成功/覆盖。"
+        return 0
+    fi
 
     echo ""
     info "正在修改: ${target_proto} (当前端口: ${old_port}${old_sni:+, 当前 SNI: ${old_sni}})"
@@ -2183,7 +2407,7 @@ modify_node_config() {
         if _port_used_in_config "$in_port" "$l4_proto"; then
             warn "端口 ${in_port} 已被配置文件中其他节点占用，请换一个端口。"; continue
         fi
-        if [ "$target_proto" == "hy2" ]; then
+        if [[ "$l4_proto" == "udp" || "$l4_proto" == "both" ]]; then
             local own_hop="${NODE_HY2_HOP[$old_port]:-}"
             if [ -n "$own_hop" ]; then
                 local _os _oe
@@ -2310,10 +2534,10 @@ modify_node_config() {
 
     # 6. 生成并校验新 config.json
     local tmp
-    tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return 1; }
+    tmp=$(_cfg_tmp) || { error "创建临时文件失败。"; return 1; }
     if ! jq --arg old_tag "$old_tag" --arg new_tag "$new_tag" \
             --argjson new_port "$new_port" --arg new_sni "$new_sni" \
-            --arg proto "$target_proto" --arg new_cert "$new_cert" --arg new_key "$new_key" \
+            --arg proto "$target_proto" --arg new_cert "$new_cert" --arg new_key "$new_key" --arg old_sni "$old_sni" \
             --arg vless_tp "$vless_tp" --arg new_path "$new_path" --arg new_svc "$new_svc" '
         .inbounds |= map(
             if .tag == $old_tag then
@@ -2321,6 +2545,7 @@ modify_node_config() {
                 | .listen_port = $new_port
                 | if $proto == "reality" then
                     .tls.server_name = $new_sni
+                    | if .tls.reality.handshake.server == $old_sni then .tls.reality.handshake.server = $new_sni else . end
                   elif $proto == "hy2" then
                     .masquerade = ("https://" + $new_sni)
                     | .tls.server_name = $new_sni
@@ -2369,13 +2594,13 @@ modify_node_config() {
                 NODE_HY2_OBFS["$new_port"]="${NODE_HY2_OBFS[$old_port]:-}"
                 NODE_HY2_SNI["$new_port"]="$new_sni"
                 if [ -n "${NODE_HY2_RELAY[$old_port]:-}" ]; then NODE_HY2_RELAY["$new_port"]="${NODE_HY2_RELAY[$old_port]}"; fi
-                unset "NODE_HY2_PASSWORD[$old_port]" "NODE_HY2_OBFS[$old_port]" "NODE_HY2_SNI[$old_port]" "NODE_HY2_RELAY[$old_port]"
+                unset 'NODE_HY2_PASSWORD[$old_port]' 'NODE_HY2_OBFS[$old_port]' 'NODE_HY2_SNI[$old_port]' 'NODE_HY2_RELAY[$old_port]'
                 if [ -n "${NODE_HY2_HOP[$old_port]:-}" ]; then
                     local hop_val="${NODE_HY2_HOP[$old_port]}" _hs _he
                     IFS=':' read -r _hs _he <<< "$hop_val"
                     hy2_hop_iptables_remove_one "$old_port" "$_hs" "$_he" || true
                     NODE_HY2_HOP["$new_port"]="$hop_val"
-                    unset "NODE_HY2_HOP[$old_port]"
+                    unset 'NODE_HY2_HOP[$old_port]'
                     save_persistent_info || warn "持久化保存失败（请检查磁盘空间/权限）"
                     hy2_hop_install_helper >/dev/null 2>&1 || true
                     hy2_hop_iptables_apply_one "$new_port" "$_hs" "$_he" || warn "新端口跳跃规则应用失败"
@@ -2388,7 +2613,7 @@ modify_node_config() {
                 NODE_REALITY_SHORT_ID["$new_port"]="${NODE_REALITY_SHORT_ID[$old_port]:-}"
                 NODE_REALITY_FP["$new_port"]="${NODE_REALITY_FP[$old_port]:-chrome}"
                 if [ -n "${NODE_REALITY_RELAY[$old_port]:-}" ]; then NODE_REALITY_RELAY["$new_port"]="${NODE_REALITY_RELAY[$old_port]}"; fi
-                unset "NODE_REALITY_UUID[$old_port]" "NODE_REALITY_PUBLIC_KEY[$old_port]" "NODE_REALITY_SNI[$old_port]" "NODE_REALITY_SHORT_ID[$old_port]" "NODE_REALITY_FP[$old_port]" "NODE_REALITY_RELAY[$old_port]"
+                unset 'NODE_REALITY_UUID[$old_port]' 'NODE_REALITY_PUBLIC_KEY[$old_port]' 'NODE_REALITY_SNI[$old_port]' 'NODE_REALITY_SHORT_ID[$old_port]' 'NODE_REALITY_FP[$old_port]' 'NODE_REALITY_RELAY[$old_port]'
                 ;;
             vless-tls)
                 NODE_VLESS_TLS_UUID["$new_port"]="${NODE_VLESS_TLS_UUID[$old_port]}"
@@ -2398,19 +2623,19 @@ modify_node_config() {
                 NODE_VLESS_TLS_SVC["$new_port"]="$new_svc"
                 NODE_VLESS_TLS_CDN["$new_port"]="$new_cdn"
                 if [ -n "${NODE_VLESS_TLS_RELAY[$old_port]:-}" ]; then NODE_VLESS_TLS_RELAY["$new_port"]="${NODE_VLESS_TLS_RELAY[$old_port]}"; fi
-                unset "NODE_VLESS_TLS_UUID[$old_port]" "NODE_VLESS_TLS_TYPE[$old_port]" "NODE_VLESS_TLS_SNI[$old_port]" "NODE_VLESS_TLS_PATH[$old_port]" "NODE_VLESS_TLS_SVC[$old_port]" "NODE_VLESS_TLS_CDN[$old_port]" "NODE_VLESS_TLS_RELAY[$old_port]"
+                unset 'NODE_VLESS_TLS_UUID[$old_port]' 'NODE_VLESS_TLS_TYPE[$old_port]' 'NODE_VLESS_TLS_SNI[$old_port]' 'NODE_VLESS_TLS_PATH[$old_port]' 'NODE_VLESS_TLS_SVC[$old_port]' 'NODE_VLESS_TLS_CDN[$old_port]' 'NODE_VLESS_TLS_RELAY[$old_port]'
                 ;;
             anytls)
                 NODE_ANYTLS_PASSWORD["$new_port"]="${NODE_ANYTLS_PASSWORD[$old_port]}"
                 NODE_ANYTLS_SNI["$new_port"]="$new_sni"
                 if [ -n "${NODE_ANYTLS_RELAY[$old_port]:-}" ]; then NODE_ANYTLS_RELAY["$new_port"]="${NODE_ANYTLS_RELAY[$old_port]}"; fi
-                unset "NODE_ANYTLS_PASSWORD[$old_port]" "NODE_ANYTLS_SNI[$old_port]" "NODE_ANYTLS_RELAY[$old_port]"
+                unset 'NODE_ANYTLS_PASSWORD[$old_port]' 'NODE_ANYTLS_SNI[$old_port]' 'NODE_ANYTLS_RELAY[$old_port]'
                 ;;
             socks5)
                 NODE_SOCKS5_USER["$new_port"]="${NODE_SOCKS5_USER[$old_port]}"
                 NODE_SOCKS5_PASS["$new_port"]="${NODE_SOCKS5_PASS[$old_port]:-}"
                 if [ -n "${NODE_SOCKS5_RELAY[$old_port]:-}" ]; then NODE_SOCKS5_RELAY["$new_port"]="${NODE_SOCKS5_RELAY[$old_port]}"; fi
-                unset "NODE_SOCKS5_USER[$old_port]" "NODE_SOCKS5_PASS[$old_port]" "NODE_SOCKS5_RELAY[$old_port]"
+                unset 'NODE_SOCKS5_USER[$old_port]' 'NODE_SOCKS5_PASS[$old_port]' 'NODE_SOCKS5_RELAY[$old_port]'
                 ;;
         esac
 
@@ -2442,7 +2667,7 @@ modify_node_config() {
         esac
         save_persistent_info || warn "持久化保存失败（请检查磁盘空间/权限）"
         info "正在重启 Sing-box 服务使新配置生效..."
-        svc_restart || true; sleep 1
+        svc_restart || true; _wait_svc_active || true
         if svc_is_active; then
             success "Sing-box 服务已重启。"
         else
@@ -2494,15 +2719,21 @@ manage_reality_handshake() {
     cur_srv=$(jq -r --arg t "$target_tag" '.inbounds[]? | select(.tag==$t) | .tls.reality.handshake.server // ""' "$SINGBOX_CONFIG_FILE" 2>/dev/null || echo "")
     cur_port=$(jq -r --arg t "$target_tag" '.inbounds[]? | select(.tag==$t) | .tls.reality.handshake.server_port // ""' "$SINGBOX_CONFIG_FILE" 2>/dev/null || echo "")
 
+    local _hmatch
+    _hmatch=$(jq --arg t "$target_tag" '[.inbounds[]? | select(.tag==$t)] | length' "$SINGBOX_CONFIG_FILE" 2>/dev/null || echo 0)
+    if [ "$_hmatch" != "1" ]; then
+        error "配置中 tag=${target_tag} 匹配数=${_hmatch}（应为 1），状态与配置已脱节，已中止。"
+        return 0
+    fi
     echo ""
     info "当前节点: Reality 端口 ${target_p}（SNI: ${NODE_REALITY_SNI[$target_p]:-无}，当前回落: ${cur_srv}:${cur_port}）"
-    echo "提示: 直接按回车将自动填入默认值（127.0.0.1 和 8443）。"
+    echo "提示: 直接按回车表示保持当前值不变（如需本地回落请显式输入 127.0.0.1 和 8443）。"
     echo "------------------------------------------------"
 
     local new_srv="" in_srv=""
     while true; do
-        read -rp "请输入回落目标地址 (默认回车: 127.0.0.1): " in_srv || return 0
-        in_srv="${in_srv:-127.0.0.1}"
+        read -rp "请输入回落目标地址 [回车保持不变: ${cur_srv}]: " in_srv || return 0
+        in_srv="${in_srv:-$cur_srv}"
         if is_valid_relay_host "$in_srv"; then
             new_srv="$in_srv"
             break
@@ -2513,8 +2744,8 @@ manage_reality_handshake() {
 
     local new_port="" in_port=""
     while true; do
-        read -rp "请输入回落目标端口 (默认回车: 8443): " in_port || return 0
-        in_port="${in_port:-8443}"
+        read -rp "请输入回落目标端口 [回车保持不变: ${cur_port}]: " in_port || return 0
+        in_port="${in_port:-$cur_port}"
         if is_valid_port "$in_port"; then
             new_port=$((10#$in_port))
             break
@@ -2529,7 +2760,7 @@ manage_reality_handshake() {
     fi
 
     local tmp
-    tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return 1; }
+    tmp=$(_cfg_tmp) || { error "创建临时文件失败。"; return 1; }
     if ! jq --arg t "$target_tag" --arg srv "$new_srv" --argjson port "$new_port" '
         .inbounds |= map(
             if .tag == $t then
@@ -2545,7 +2776,7 @@ manage_reality_handshake() {
     _cfg_commit_checked "$tmp" || return 1
 
     info "正在重启 Sing-box 服务使新的回落目标生效..."
-    svc_restart || true; sleep 1
+    svc_restart || true; _wait_svc_active || true
     if svc_is_active; then
         success "Reality 端口 ${target_p} 回落目标已更新为 ${new_srv}:${new_port}，服务已重启！"
         info "提示：客户端分享链接（SNI / 公钥 / UUID）无需任何改动，可直接使用。"
@@ -2555,14 +2786,14 @@ manage_reality_handshake() {
 }
 node_manage_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 节点管理（删除 / 修改配置 / Hy2跳跃 / Reality回落）${NC}"
         echo "================================================"
         echo " 1. 删除指定端口节点"
         echo " 2. 修改节点配置（端口 / SNI / VLESS-TLS）"
         echo " 3. 修改 / 开关 Hysteria2 端口跳跃"
-        echo " 4. 修改 Reality 回落伪装目标（默认 127.0.0.1:8443）"
+        echo " 4. 修改 Reality 回落伪装目标"
         echo " 0. 返回"
         echo "================================================"
         local c; read -rp "请选择 [0-4]: " c || return
@@ -2601,6 +2832,9 @@ delete_node() {
     if ! [[ "$dp" =~ ^[0-9]+$ ]] || (( 10#$dp < 1 || 10#$dp > i - 1 )); then error "无效序号。"; pause; return; fi
     dp=$((10#$dp - 1))
     [ -n "${sel_port[dp]:-}" ] || { error "未找到对应节点。"; return; }
+    local _confirm
+    read -rp "确认删除 ${sel_proto[$dp]} 端口 ${sel_port[$dp]} 节点（含其证书目录，不可恢复）? (y/N): " _confirm || return
+    [[ "$_confirm" =~ ^[Yy]$ ]] || { info "已取消删除。"; return; }
     local _port _proto _ptag
     _port="${sel_port[$dp]}"; _proto="${sel_proto[$dp]}"
     case "$_proto" in
@@ -2615,7 +2849,7 @@ delete_node() {
     # 避免删除失败时内存已清、磁盘未动造成的状态不一致
     if [ -f "$SINGBOX_CONFIG_FILE" ]; then
         [ -n "$SINGBOX_CMD" ] || find_and_set_singbox_cmd
-        local tmp; tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || { error "创建临时文件失败。"; return; }
+        local tmp; tmp=$(_cfg_tmp) || { error "创建临时文件失败。"; return; }
         if cfg_strip_node_json "$_ptag" < "$SINGBOX_CONFIG_FILE" > "$tmp" 2>/dev/null; then
             if [ -n "$SINGBOX_CMD" ]; then
                 _cfg_commit_checked "$tmp" || { warn "新配置未通过内核校验，配置文件未改动，已放弃本次删除（问题配置保留在上方提示的临时文件中）。"; return; }
@@ -2633,35 +2867,35 @@ delete_node() {
     # 配置已提交（或无配置文件），现在同步内存节点状态（只删选中的协议，不动同端口其他节点）
     case "${sel_proto[$dp]}" in
         hy2)
-            unset "NODE_HY2_PASSWORD[${_port}]" "NODE_HY2_OBFS[${_port}]" \
-                  "NODE_HY2_SNI[${_port}]" "NODE_HY2_RELAY[${_port}]"
+            unset 'NODE_HY2_PASSWORD[${_port}]' 'NODE_HY2_OBFS[${_port}]' \
+                  'NODE_HY2_SNI[${_port}]' 'NODE_HY2_RELAY[${_port}]'
             if [ -n "${NODE_HY2_HOP[${_port}]:-}" ]; then
                 local _hs="" _he=""
                 IFS=':' read -r _hs _he <<< "${NODE_HY2_HOP[${_port}]}"
                 if [ -n "$_hs" ] && [ -n "$_he" ]; then
                     hy2_hop_iptables_remove_one "$_port" "$_hs" "$_he" || true
                 fi
-                unset "NODE_HY2_HOP[${_port}]"
+                unset 'NODE_HY2_HOP[${_port}]'
             fi
             ;;
         reality)
-            unset "NODE_REALITY_UUID[${_port}]" "NODE_REALITY_PUBLIC_KEY[${_port}]" \
-                  "NODE_REALITY_SNI[${_port}]" "NODE_REALITY_SHORT_ID[${_port}]" \
-                  "NODE_REALITY_FP[${_port}]" "NODE_REALITY_RELAY[${_port}]"
+            unset 'NODE_REALITY_UUID[${_port}]' 'NODE_REALITY_PUBLIC_KEY[${_port}]' \
+                  'NODE_REALITY_SNI[${_port}]' 'NODE_REALITY_SHORT_ID[${_port}]' \
+                  'NODE_REALITY_FP[${_port}]' 'NODE_REALITY_RELAY[${_port}]'
             ;;
         vless-tls)
-            unset "NODE_VLESS_TLS_UUID[${_port}]" "NODE_VLESS_TLS_TYPE[${_port}]" \
-                  "NODE_VLESS_TLS_SNI[${_port}]" "NODE_VLESS_TLS_PATH[${_port}]" \
-                  "NODE_VLESS_TLS_SVC[${_port}]" "NODE_VLESS_TLS_CDN[${_port}]" \
-                  "NODE_VLESS_TLS_RELAY[${_port}]"
+            unset 'NODE_VLESS_TLS_UUID[${_port}]' 'NODE_VLESS_TLS_TYPE[${_port}]' \
+                  'NODE_VLESS_TLS_SNI[${_port}]' 'NODE_VLESS_TLS_PATH[${_port}]' \
+                  'NODE_VLESS_TLS_SVC[${_port}]' 'NODE_VLESS_TLS_CDN[${_port}]' \
+                  'NODE_VLESS_TLS_RELAY[${_port}]'
             ;;
         socks5)
-            unset "NODE_SOCKS5_USER[${_port}]" "NODE_SOCKS5_PASS[${_port}]" \
-                  "NODE_SOCKS5_RELAY[${_port}]"
+            unset 'NODE_SOCKS5_USER[${_port}]' 'NODE_SOCKS5_PASS[${_port}]' \
+                  'NODE_SOCKS5_RELAY[${_port}]'
             ;;
         anytls)
-            unset "NODE_ANYTLS_PASSWORD[${_port}]" "NODE_ANYTLS_SNI[${_port}]" \
-                  "NODE_ANYTLS_RELAY[${_port}]"
+            unset 'NODE_ANYTLS_PASSWORD[${_port}]' 'NODE_ANYTLS_SNI[${_port}]' \
+                  'NODE_ANYTLS_RELAY[${_port}]'
             ;;
     esac
     info "已移除 ${sel_proto[$dp]} 端口 ${sel_port[$dp]} 节点"
@@ -2734,6 +2968,23 @@ _remove_service_files() {
     rmdir /etc/systemd/system/sing-box.service.d 2>/dev/null || true
     svc_daemon_reload || true
 }
+# 仅当 sb/manager 确为本脚本产物时才删除，避免误删用户自有同名命令
+_remove_shortcut_files() {
+    if [ -f /usr/local/bin/sb ]; then
+        if grep -q "sing-box-manager" /usr/local/bin/sb 2>/dev/null; then
+            rm -f /usr/local/bin/sb
+        else
+            warn "/usr/local/bin/sb 非本脚本快捷命令，已保留"
+        fi
+    fi
+    if [ -d /usr/local/lib/sing-box-manager ]; then
+        if [ -f /usr/local/lib/sing-box-manager/sing-box-manager.sh ] || [ -f /usr/local/lib/sing-box-manager/hy2-hop.sh ]; then
+            rm -rf /usr/local/lib/sing-box-manager
+        else
+            warn "/usr/local/lib/sing-box-manager 非本脚本目录，已保留"
+        fi
+    fi
+}
 _remove_binaries() {
     # 仅删除本脚本安装的内核（以 marker 为凭），避免误删官方脚本/包管理器安装的二进制
     if [ ! -f "$SINGBOX_BIN_MARKER" ]; then
@@ -2776,8 +3027,7 @@ uninstall_singbox() {
     fi
     read -rp "是否删除 sb 快捷命令与历史脚本副本? (y/N): " d || d="n"
     if [[ "$d" =~ ^[Yy]$ ]]; then
-        rm -f /usr/local/bin/sb
-        rm -rf /usr/local/lib/sing-box-manager
+        _remove_shortcut_files
         # 仅当确认是本脚本的历史副本时才删除（与 install_script_shortcut 的签名检查一致），避免误删无关同名文件
         if [ -f /usr/local/bin/install.sh ] && grep -q "Sing-Box 多协议管理脚本" /usr/local/bin/install.sh 2>/dev/null; then
             rm -f /usr/local/bin/install.sh
@@ -2796,7 +3046,7 @@ uninstall_singbox() {
 }
 uninstall_all() {
     warn "!!! 一键全部卸载 !!!"
-    warn "将删除: 服务/二进制、配置目录、全部证书目录、sb 快捷命令、持久化信息、定时清理任务"
+    warn "将删除: 服务/二进制、配置目录、全部证书目录、sb 快捷命令、持久化信息、定时清理任务、证书导出文件(/root/certs-export 等)"
     local c; read -rp "输入大写 YES 确认全部删除: " c || return
     [ "$c" == "YES" ] || { info "已取消。"; return; }
     _remove_service_files
@@ -2804,7 +3054,7 @@ uninstall_all() {
     info "删除配置目录..."; rm -rf "$SINGBOX_CONFIG_DIR"
     info "删除证书目录..."; rm -rf "$CERT_ROOT" "$LEGACY_HYSTERIA_CERT_DIR" "$LEGACY_VLESS_TLS_CERT_DIR" "$LEGACY_ANYTLS_CERT_DIR"
     info "删除 sb 快捷命令与历史副本..."
-    rm -f /usr/local/bin/sb; rm -rf /usr/local/lib/sing-box-manager
+    _remove_shortcut_files
     # 仅当确认是本脚本的历史副本时才删除，避免误删无关同名文件
     if [ -f /usr/local/bin/install.sh ] && grep -q "Sing-Box 多协议管理脚本" /usr/local/bin/install.sh 2>/dev/null; then
         rm -f /usr/local/bin/install.sh
@@ -2816,6 +3066,7 @@ uninstall_all() {
         (crontab -l 2>/dev/null | grep -vF '/usr/local/bin/cleanbak') | crontab - 2>/dev/null || true
     fi
     rm -f /usr/local/bin/cleanbak /root/anytls-ca.pem /root/anytls-client.json 2>/dev/null || true
+    rm -rf /root/certs-export 2>/dev/null || true
     _clear_node_state
     success "全部卸载完成。脚本即将退出。"; sleep 1; exit 0
 }
@@ -3015,6 +3266,7 @@ _export_all_certs() {
     if [ -f "$ANYTLS_CA_PEM" ]; then
         if cp -f "$ANYTLS_CA_PEM" "${outdir}/anytls-ca.pem" 2>/dev/null; then n=$((n+1)); fi
     fi
+    if [ "$n" -eq 0 ]; then warn "没有可导出的证书（节点证书文件不存在）。"; return 0; fi
     success "已导出 ${n} 个证书到 ${outdir}"
     echo ""
     echo "本地拉取命令（在你本机执行）："
@@ -3024,7 +3276,7 @@ _export_all_certs() {
 
 cert_info_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 证书详情与复制${NC}"
         echo "================================================"
@@ -3052,7 +3304,7 @@ cert_info_menu() {
 }
 node_info_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 节点信息与导入链接${NC}"
         echo "================================================"
@@ -3080,8 +3332,8 @@ _export_anytls_menu() {
     local -a ports=(); local i=1 p
     for p in "${!NODE_ANYTLS_PASSWORD[@]}"; do echo " [$i] 端口 $p"; ports+=("$p"); i=$((i+1)); done
     local sel; read -rp "选择要导出的节点序号: " sel || return
-    if [[ "$sel" =~ ^[0-9]+$ ]] && (( sel >= 1 && sel <= ${#ports[@]} )); then
-        export_anytls_client_config "${ports[$((sel-1))]}" || true
+    if [[ "$sel" =~ ^[0-9]+$ ]] && (( 10#$sel >= 1 && 10#$sel <= ${#ports[@]} )); then
+        export_anytls_client_config "${ports[$((10#$sel-1))]}" || true
     else error "无效序号"; fi
 }
 
@@ -3099,11 +3351,20 @@ is_valid_relay_host() {
     fi
     return 1
 }
-relay_gen_tag() { echo "$1-$(openssl rand -hex 4)"; }
+relay_gen_tag() {
+    local t i
+    for ((i=0; i<20; i++)); do
+        t="$1-$(openssl rand -hex 4)"
+        [ -z "${RELAY_JSON[$t]:-}" ] && { echo "$t"; return 0; }
+    done
+    echo "$t"
+}
 relay_parse_server_port() {
     local input="$1"; input="${input%%/*}"; input="${input%%#*}"
-    if [[ "$input" =~ ^\[([^\]]+)\]:([0-9]+) ]]; then
+    if [[ "$input" =~ ^\[([^\]]+)\]:([0-9]+)$ ]]; then
         echo "${BASH_REMATCH[1]}"; echo "${BASH_REMATCH[2]}"
+    elif [[ "$input" == "["* ]]; then
+        echo ""; echo "" # 方括号形式畸形（如 [::1]:443junk）
     elif [[ "$input" != *"["* && "$input" == *:*:* ]]; then
         echo ""; echo "" # 裸 IPv6 必须加方括号 [IPv6]:port
     else
@@ -3112,7 +3373,7 @@ relay_parse_server_port() {
 }
 save_relays_to_file() {
     mkdir -p "$(dirname "$RELAY_FILE")"
-    local tmp="${RELAY_FILE}.tmp.$$"
+    local tmp; tmp=$(mktemp "${RELAY_FILE}.tmp.XXXXXX") || return 1
     (
         umask 077
         {
@@ -3131,6 +3392,7 @@ save_relays_to_file() {
             for p in "${!NODE_ANYTLS_RELAY[@]}"; do [ -n "${NODE_ANYTLS_PASSWORD[$p]:-}" ] && echo "BIND|anytls|${p}|${NODE_ANYTLS_RELAY[$p]}"; done
             local r
             for r in "${DOMAIN_ROUTES[@]}"; do echo "ROUTE|${r}"; done
+            echo "# end"
         } > "$tmp"
     ) || { rm -f "$tmp" 2>/dev/null || true; return 1; }
     if [ -s "$tmp" ]; then mv -f "$tmp" "$RELAY_FILE"; chmod 600 "$RELAY_FILE" 2>/dev/null || true; return 0; fi
@@ -3146,13 +3408,16 @@ load_relays_from_file() {
         [[ -z "$kind" || "$kind" == \#* ]] && continue
         case "$kind" in
             RELAY)
+                [[ "$a" =~ ^(socks|hy2|vless|vmess)-[0-9a-f]{8}$ ]] || { warn "中转 tag 格式无效，已跳过: $a"; continue; }
                 json=$(printf '%s' "$c" | base64 -d 2>/dev/null) || json=""
                 [ -z "$json" ] && json=$(printf '%s' "$c" | openssl base64 -d -A 2>/dev/null) || true
                 [ -z "$json" ] && { warn "中转 [$a] base64 解码失败，已跳过"; continue; }
-                echo "$json" | jq . >/dev/null 2>&1 || { warn "中转 [$a] JSON 无效，已跳过"; continue; }
+                echo "$json" | jq -e --arg t "$a" 'type=="object" and .tag==$t and (.type=="socks" or .type=="hysteria2" or .type=="vless" or .type=="vmess") and (.server|type=="string") and (.server_port|type=="number")' >/dev/null 2>&1 \
+                    || { warn "中转 [$a] JSON schema 无效（tag/type/server 不符），已跳过"; continue; }
                 RELAY_JSON["$a"]="$json"; RELAY_DESC["$a"]="$b" ;;
             BIND)
                 [[ "$b" =~ ^[0-9]+$ ]] || continue
+                [[ "$c" =~ ^(socks|hy2|vless|vmess)-[0-9a-f]{8}$ ]] || continue
                 case "$a" in
                     hy2) NODE_HY2_RELAY["$b"]="$c" ;;
                     reality) NODE_REALITY_RELAY["$b"]="$c" ;;
@@ -3186,6 +3451,7 @@ parse_relay_socks5() {
     is_valid_relay_host "$server" || { error "服务器地址无效（应为域名、IPv4 或 [IPv6]）: $server"; return 1; }
     is_valid_port "$port" || { error "端口无效（必须为 1-65535）: $port"; return 1; }
     local username="" password=""
+    if [[ "$userinfo" == :* ]]; then error "SOCKS5 链接用户名为空但带密码，格式无效"; return 1; fi
     if [ -n "$userinfo" ]; then
         username=$(url_decode "${userinfo%%:*}")
         # 仅当存在冒号时解析密码，避免 socks5://user@host:port 把用户名误写为密码
@@ -3236,6 +3502,10 @@ parse_relay_hy2() {
             esac
         done
     fi
+    if [ -n "$sni" ] && ! is_valid_domain "$sni"; then error "Hysteria2 SNI 无效: $sni"; return 1; fi
+    if [ -n "$obfs_type" ] && [ "$obfs_type" != "salamander" ]; then error "不支持的 Hysteria2 obfs 类型: $obfs_type（仅 salamander）"; return 1; fi
+    if [ "$obfs_type" == "salamander" ] && [ -z "$obfs_pw" ]; then error "Hysteria2 obfs=salamander 缺少 obfs-password"; return 1; fi
+    if [ -z "$obfs_type" ] && [ -n "$obfs_pw" ]; then error "Hysteria2 有 obfs-password 但未指定 obfs=salamander"; return 1; fi
     local tag; tag=$(relay_gen_tag "hy2")
     local json
     json=$(jq -nc --arg tag "$tag" --arg server "$server" --argjson port "$port" \
@@ -3273,9 +3543,28 @@ parse_relay_vless() {
             esac
         done
     fi
+    case "$security" in
+        none|tls|reality) ;;
+        *) error "不支持的 VLESS security: $security（仅 none/tls/reality，小写）"; return 1 ;;
+    esac
+    case "$net" in
+        tcp|ws|grpc|httpupgrade) ;;
+        *) error "不支持的 VLESS 传输类型 type: $net（仅 tcp/ws/grpc/httpupgrade）"; return 1 ;;
+    esac
+    [[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+        || { error "VLESS UUID 格式无效: $uuid"; return 1; }
+    if [ -n "$flow" ] && [ "$flow" != "xtls-rprx-vision" ]; then error "不支持的 VLESS flow: $flow"; return 1; fi
+    if [ -n "$sni" ] && ! is_valid_domain "$sni"; then error "VLESS SNI 无效: $sni"; return 1; fi
+    if [ -n "$host" ] && ! is_valid_domain "$host"; then error "VLESS host 无效: $host"; return 1; fi
+    case "$fp" in
+        chrome|firefox|safari|ios|android|edge|360|qq|random|randomized) ;;
+        *) error "不支持的 uTLS 指纹 fp: $fp"; return 1 ;;
+    esac
     if [[ "$security" == "reality" ]]; then
         [ -z "$pbk" ] && { error "REALITY 缺少公钥(pbk)"; return 1; }
+        [[ "$pbk" =~ ^[A-Za-z0-9_-]{43}$ ]] || { error "REALITY 公钥(pbk)格式无效（应为 43 位 base64url）"; return 1; }
         [ -z "$sni" ] && { error "REALITY 缺少 SNI"; return 1; }
+        if [ -n "$sid" ] && ! [[ "$sid" =~ ^([0-9a-fA-F]{2}){1,8}$ ]]; then error "REALITY short_id(sid)格式无效（偶数位 hex，最长 16）: $sid"; return 1; fi
     elif [[ "$security" == "tls" ]]; then
         [ -z "$sni" ] && { error "TLS 缺少 SNI（sni 必填）"; return 1; }
     fi
@@ -3331,16 +3620,33 @@ parse_relay_vmess() {
     sni=$(echo "$json_in" | jq -r '.sni // ""')
     is_valid_relay_host "$server" || { error "VMess 服务器地址无效: $server"; return 1; }
     [ -z "$uuid" ] && { error "VMess 缺少 uuid(id)"; return 1; }
+    [[ "$uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+        || { error "VMess UUID 格式无效: $uuid"; return 1; }
     is_valid_port "$port" || { error "VMess 端口无效（必须为 1-65535）: $port"; return 1; }
+    case "$net" in
+        tcp|ws|grpc|httpupgrade) ;;
+        *) error "不支持的 VMess 传输类型 net: $net（仅 tcp/ws/grpc/httpupgrade）"; return 1 ;;
+    esac
+    case "$tls_mode" in
+        ""|tls|none) ;;
+        *) error "不支持的 VMess tls 值: $tls_mode"; return 1 ;;
+    esac
+    case "$security" in
+        auto|none|zero|aes-128-gcm|chacha20-poly1305) ;;
+        *) error "不支持的 VMess security(scy): $security"; return 1 ;;
+    esac
+    if [ -n "$sni" ] && ! is_valid_domain "$sni"; then error "VMess SNI 无效: $sni"; return 1; fi
+    if [ -n "$host" ] && ! is_valid_domain "$host"; then error "VMess host 无效: $host"; return 1; fi
     [[ "$aid" =~ ^[0-9]+$ ]] || aid=0
+    aid=$((10#$aid))
     local tag; tag=$(relay_gen_tag "vmess")
     local json
     json=$(jq -nc --arg tag "$tag" --arg server "$server" --argjson port "$port" \
         --arg uuid "$uuid" --argjson aid "$aid" --arg security "$security" \
         --arg net "$net" --arg path "$path" --arg host "$host" --arg tls_mode "$tls_mode" --arg sni "$sni" '
         {type:"vmess",tag:$tag,server:$server,server_port:$port,uuid:$uuid,alter_id:$aid,security:$security}
-        + (if $net=="ws" then
-             {transport:({type:"ws",path:(if $path=="" then "/" else $path end)}
+        + (if $net=="ws" or $net=="httpupgrade" then
+             {transport:({type:$net,path:(if $path=="" then "/" else $path end)}
                + (if $host!="" then {headers:{Host:$host}} else {} end))}
            elif $net=="grpc" then
              {transport:{type:"grpc",service_name:(if $path=="" then "grpc" else $path end)}}
@@ -3373,7 +3679,7 @@ _relay_build_rules_json() {
     }
     local _rt _tag _p _m _v _inb _it _r
     local US=$'\x1f'
-    local _rtf; _rtf=$(mktemp) || { error "创建规则临时文件失败。"; unset -f _relay_check_inb; return 1; }
+    local _rtf; _rtf=$(mktemp /tmp/.singbox-rules.XXXXXX) || { error "创建规则临时文件失败。"; unset -f _relay_check_inb; return 1; }
     for _r in "${DOMAIN_ROUTES[@]}"; do
         IFS='|' read -r _inb _m _v _rt <<< "$_r"
         [ -z "$_inb" ] || [ -z "$_m" ] || [ -z "$_v" ] || [ -z "$_rt" ] && continue
@@ -3440,7 +3746,7 @@ rebuild_route_and_outbounds() {
     local ob rules tmp
     ob=$(_build_script_outbounds) || return 1
     rules=$(_relay_build_rules_json "") || { error "构建路由规则失败。"; return 1; }
-    tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || return 1
+    tmp=$(_cfg_tmp) || return 1
     # 只改 dns.servers(确保 local)/outbounds(脚本部分)/route.rules；保留其余字段
     if ! jq --argjson ob "$ob" --argjson rules "$rules" '
         def is_script_rule:
@@ -3454,7 +3760,7 @@ rebuild_route_and_outbounds() {
         rm -f "$tmp" 2>/dev/null || true; error "路由重建失败，配置未被修改。"; return 1
     fi
     _cfg_commit_checked "$tmp" || return 1
-    svc_restart || true; sleep 1
+    svc_restart || true; _wait_svc_active || true
     svc_is_active && { success "配置已更新，服务已重启"; return 0; }
     error "服务重启失败，请用「实时日志」排查"; return 1
 }
@@ -3478,9 +3784,23 @@ _relay_add_ui() {
     read -rp "粘贴中转链接: " link || return
     [ -z "$link" ] && { info "已取消"; return; }
     read -rp "描述（可留空自动生成）: " desc || desc=""
+    local -a _before_tags=("${!RELAY_JSON[@]}")
     if add_relay_from_link "$link" "$desc"; then
         save_relays_to_file && info "中转已保存到 ${RELAY_FILE}" || warn "中转保存失败，请检查磁盘空间/权限"
-        rebuild_route_and_outbounds && success "路由已重建" || warn "路由重建失败，请用「实时日志」排查"
+        if rebuild_route_and_outbounds; then
+            success "路由已重建"
+        else
+            warn "路由重建失败，正在回滚刚添加的中转（避免坏中转污染 relays.conf）..."
+            local _t _known
+            for _t in "${!RELAY_JSON[@]}"; do
+                _known=false
+                local _b
+                for _b in "${_before_tags[@]}"; do [ "$_b" == "$_t" ] && _known=true; done
+                if ! $_known; then unset 'RELAY_JSON[$_t]' 'RELAY_DESC[$_t]'; fi
+            done
+            save_relays_to_file >/dev/null 2>&1 || true
+            warn "已回滚。请修正中转链接后重试，并用「实时日志」排查。"
+        fi
         info "提示：中转添加后需「为节点端口绑定中转」才会生效（只添加不绑定 = 出站里有但无入站走它）"
     fi
     pause
@@ -3543,11 +3863,11 @@ _relay_unbind_ui() {
     esac
     if [ -z "$bound" ]; then warn "该节点（${ut} 端口 ${up}）未绑定中转"; pause; return; fi
     case "$ut" in
-        hy2) unset "NODE_HY2_RELAY[$up]" ;;
-        reality) unset "NODE_REALITY_RELAY[$up]" ;;
-        vless-tls) unset "NODE_VLESS_TLS_RELAY[$up]" ;;
-        socks5) unset "NODE_SOCKS5_RELAY[$up]" ;;
-        anytls) unset "NODE_ANYTLS_RELAY[$up]" ;;
+        hy2) unset 'NODE_HY2_RELAY[$up]' ;;
+        reality) unset 'NODE_REALITY_RELAY[$up]' ;;
+        vless-tls) unset 'NODE_VLESS_TLS_RELAY[$up]' ;;
+        socks5) unset 'NODE_SOCKS5_RELAY[$up]' ;;
+        anytls) unset 'NODE_ANYTLS_RELAY[$up]' ;;
     esac
     success "已取消 ${ut} 端口 ${up} 的中转（原: ${RELAY_DESC[$bound]:-$bound}）"
     if save_relays_to_file; then
@@ -3565,12 +3885,12 @@ _relay_delete_ui() {
     local dt="${tags[$((10#di-1))]}" yn
     read -rp "确认删除 ${RELAY_DESC[$dt]}? (y/N): " yn || return
     [[ "$yn" =~ ^[Yy]$ ]] || { info "已取消"; return; }
-    unset "RELAY_JSON[$dt]" "RELAY_DESC[$dt]"
-    for p in "${!NODE_HY2_RELAY[@]}";       do if [ "${NODE_HY2_RELAY[$p]}" == "$dt" ]; then unset "NODE_HY2_RELAY[$p]"; fi; done
-    for p in "${!NODE_REALITY_RELAY[@]}";   do if [ "${NODE_REALITY_RELAY[$p]}" == "$dt" ]; then unset "NODE_REALITY_RELAY[$p]"; fi; done
-    for p in "${!NODE_VLESS_TLS_RELAY[@]}"; do if [ "${NODE_VLESS_TLS_RELAY[$p]}" == "$dt" ]; then unset "NODE_VLESS_TLS_RELAY[$p]"; fi; done
-    for p in "${!NODE_SOCKS5_RELAY[@]}";    do if [ "${NODE_SOCKS5_RELAY[$p]}" == "$dt" ]; then unset "NODE_SOCKS5_RELAY[$p]"; fi; done
-    for p in "${!NODE_ANYTLS_RELAY[@]}";    do if [ "${NODE_ANYTLS_RELAY[$p]}" == "$dt" ]; then unset "NODE_ANYTLS_RELAY[$p]"; fi; done
+    unset 'RELAY_JSON[$dt]' 'RELAY_DESC[$dt]'
+    for p in "${!NODE_HY2_RELAY[@]}";       do if [ "${NODE_HY2_RELAY[$p]}" == "$dt" ]; then unset 'NODE_HY2_RELAY[$p]'; fi; done
+    for p in "${!NODE_REALITY_RELAY[@]}";   do if [ "${NODE_REALITY_RELAY[$p]}" == "$dt" ]; then unset 'NODE_REALITY_RELAY[$p]'; fi; done
+    for p in "${!NODE_VLESS_TLS_RELAY[@]}"; do if [ "${NODE_VLESS_TLS_RELAY[$p]}" == "$dt" ]; then unset 'NODE_VLESS_TLS_RELAY[$p]'; fi; done
+    for p in "${!NODE_SOCKS5_RELAY[@]}";    do if [ "${NODE_SOCKS5_RELAY[$p]}" == "$dt" ]; then unset 'NODE_SOCKS5_RELAY[$p]'; fi; done
+    for p in "${!NODE_ANYTLS_RELAY[@]}";    do if [ "${NODE_ANYTLS_RELAY[$p]}" == "$dt" ]; then unset 'NODE_ANYTLS_RELAY[$p]'; fi; done
     local -a _nd=(); local _r _inb _m _v _rt2
     for _r in "${DOMAIN_ROUTES[@]}"; do
         IFS='|' read -r _inb _m _v _rt2 <<< "$_r"
@@ -3585,7 +3905,7 @@ _relay_delete_ui() {
 }
 domain_route_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 域名分流规则配置${NC}"
         echo "================================================"
@@ -3680,7 +4000,7 @@ _domain_route_clear_ui() {
 relay_menu() {
     load_relays_from_file
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 中转管理（按端口绑定落地）${NC}"
         echo "================================================"
@@ -3720,7 +4040,7 @@ apply_outbound_mode() {
     [ -f "$SINGBOX_CONFIG_FILE" ] || { warn "配置文件不存在，请先安装节点"; return 1; }
     [ -n "$SINGBOX_CMD" ] || { error "SINGBOX_CMD 未设置"; return 1; }
     local nd tmp; nd=$(_direct_outbound_json)
-    tmp=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX") || return 1
+    tmp=$(_cfg_tmp) || return 1
     if ! jq --argjson d "$nd" '
         .dns = ((.dns // {}) | .servers = ((.servers // []) | if any(.tag=="local") then . else . + [{type:"local",tag:"local"}] end))
         | .outbounds = ([$d] + ((.outbounds // []) | map(select(.tag != "direct"))))' \
@@ -3728,19 +4048,20 @@ apply_outbound_mode() {
         rm -f "$tmp"; error "修改配置失败"; return 1
     fi
     _cfg_commit_checked "$tmp" || return 1
-    svc_restart || true; sleep 1
+    svc_restart || true; _wait_svc_active || true
     if svc_is_active; then
         success "已应用: 出站=$(_io_mode_label "$OUTBOUND_MODE")"
         info "direct.domain_resolver.strategy=$(echo "$nd" | jq -r '.domain_resolver.strategy // "default"')"
     else
         error "服务重启失败，请查看实时日志"; return 1
     fi
-    save_persistent_info
+    save_persistent_info || warn "出站模式已生效但持久化保存失败，重启脚本后可能恢复旧模式，请检查磁盘空间/权限。"
+    return 0
 }
 io_mode_menu() {
     info "刷新服务器 IP 检测..."; get_server_ips || true
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 出站 IP 模式${NC}"
         echo "================================================"
@@ -3760,6 +4081,9 @@ io_mode_menu() {
         esac
         if [ "$new_out" = "v6" ] && [ -z "${LAST_SERVER_IP6:-}" ]; then
             error "服务器未检测到公网 IPv6，无法启用仅 v6 出站"; pause; continue
+        fi
+        if [ "$new_out" = "v4" ] && [ -z "${LAST_SERVER_IP4:-}" ]; then
+            error "服务器未检测到公网 IPv4，无法启用仅 v4 出站"; pause; continue
         fi
         info "即将应用: 出站=$(_io_mode_label "$new_out")"
         local yn; read -rp "确认应用并重启 sing-box? (y/N): " yn || yn="n"
@@ -3795,27 +4119,27 @@ reload_nodes_from_config() {
         done <<< "$_cfg_tags_src"
         for _p in "${!NODE_HY2_PASSWORD[@]}"; do
             if [ -z "${_cfg_tags["hy2-in-${_p}"]:-}" ]; then
-                unset "NODE_HY2_PASSWORD[$_p]" "NODE_HY2_OBFS[$_p]" "NODE_HY2_SNI[$_p]" "NODE_HY2_HOP[$_p]" "NODE_HY2_RELAY[$_p]"
+                unset 'NODE_HY2_PASSWORD[$_p]' 'NODE_HY2_OBFS[$_p]' 'NODE_HY2_SNI[$_p]' 'NODE_HY2_HOP[$_p]' 'NODE_HY2_RELAY[$_p]'
             fi
         done
         for _p in "${!NODE_REALITY_UUID[@]}"; do
             if [ -z "${_cfg_tags["vless-in-${_p}"]:-}" ]; then
-                unset "NODE_REALITY_UUID[$_p]" "NODE_REALITY_PUBLIC_KEY[$_p]" "NODE_REALITY_SNI[$_p]" "NODE_REALITY_SHORT_ID[$_p]" "NODE_REALITY_FP[$_p]" "NODE_REALITY_RELAY[$_p]"
+                unset 'NODE_REALITY_UUID[$_p]' 'NODE_REALITY_PUBLIC_KEY[$_p]' 'NODE_REALITY_SNI[$_p]' 'NODE_REALITY_SHORT_ID[$_p]' 'NODE_REALITY_FP[$_p]' 'NODE_REALITY_RELAY[$_p]'
             fi
         done
         for _p in "${!NODE_VLESS_TLS_UUID[@]}"; do
             if [ -z "${_cfg_tags["vless-tls-in-${_p}"]:-}" ]; then
-                unset "NODE_VLESS_TLS_UUID[$_p]" "NODE_VLESS_TLS_TYPE[$_p]" "NODE_VLESS_TLS_SNI[$_p]" "NODE_VLESS_TLS_PATH[$_p]" "NODE_VLESS_TLS_SVC[$_p]" "NODE_VLESS_TLS_CDN[$_p]" "NODE_VLESS_TLS_RELAY[$_p]"
+                unset 'NODE_VLESS_TLS_UUID[$_p]' 'NODE_VLESS_TLS_TYPE[$_p]' 'NODE_VLESS_TLS_SNI[$_p]' 'NODE_VLESS_TLS_PATH[$_p]' 'NODE_VLESS_TLS_SVC[$_p]' 'NODE_VLESS_TLS_CDN[$_p]' 'NODE_VLESS_TLS_RELAY[$_p]'
             fi
         done
         for _p in "${!NODE_SOCKS5_USER[@]}"; do
             if [ -z "${_cfg_tags["socks-in-${_p}"]:-}" ]; then
-                unset "NODE_SOCKS5_USER[$_p]" "NODE_SOCKS5_PASS[$_p]" "NODE_SOCKS5_RELAY[$_p]"
+                unset 'NODE_SOCKS5_USER[$_p]' 'NODE_SOCKS5_PASS[$_p]' 'NODE_SOCKS5_RELAY[$_p]'
             fi
         done
         for _p in "${!NODE_ANYTLS_PASSWORD[@]}"; do
             if [ -z "${_cfg_tags["anytls-in-${_p}"]:-}" ]; then
-                unset "NODE_ANYTLS_PASSWORD[$_p]" "NODE_ANYTLS_SNI[$_p]" "NODE_ANYTLS_RELAY[$_p]"
+                unset 'NODE_ANYTLS_PASSWORD[$_p]' 'NODE_ANYTLS_SNI[$_p]' 'NODE_ANYTLS_RELAY[$_p]'
             fi
         done
     fi
@@ -3829,6 +4153,18 @@ reload_nodes_from_config() {
         IFS=$'\x1f' read -r tag port pass uuid user sni obfs sid priv ttype tpath tsvc <<< "$row"
         [ -z "$tag" ] && continue
         [ -z "$port" ] && continue
+        # port 必须是合法端口且与 tag 后缀一致，否则内存键与真实 inbound 脱节
+        #（删节点删不到、证书目录路径穿越等），跳过并提示
+        if ! is_valid_port "$port"; then
+            warn "跳过 listen_port 无效的入站 ${tag}（port=${port}）"; continue
+        fi
+        case "$tag" in
+            hy2-in-*|vless-in-*|vless-tls-in-*|socks-in-*|anytls-in-*)
+                if [ "${tag##*-}" != "$port" ]; then
+                    warn "跳过 tag 与 listen_port 不一致的入站 ${tag}（port=${port}），请手工修正 config.json"
+                    continue
+                fi ;;
+        esac
         case "$tag" in
             hy2-in-*)
                 [ -n "$pass" ] && NODE_HY2_PASSWORD["$port"]="$pass"
@@ -3884,43 +4220,62 @@ sync_nodes_on_startup() {
     command -v jq &>/dev/null || return 0
     reload_nodes_from_config >/dev/null 2>&1 || true
     # 验证 relay 绑定指向的 tag 仍存在（防止 relays.conf 中引用已删除/不存在的中转）
-    local _rt _rp
-    for _rp in "${!NODE_HY2_RELAY[@]}"; do _rt="${NODE_HY2_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || unset "NODE_HY2_RELAY[$_rp]"; done
-    for _rp in "${!NODE_REALITY_RELAY[@]}"; do _rt="${NODE_REALITY_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || unset "NODE_REALITY_RELAY[$_rp]"; done
-    for _rp in "${!NODE_VLESS_TLS_RELAY[@]}"; do _rt="${NODE_VLESS_TLS_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || unset "NODE_VLESS_TLS_RELAY[$_rp]"; done
-    for _rp in "${!NODE_SOCKS5_RELAY[@]}"; do _rt="${NODE_SOCKS5_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || unset "NODE_SOCKS5_RELAY[$_rp]"; done
-    for _rp in "${!NODE_ANYTLS_RELAY[@]}"; do _rt="${NODE_ANYTLS_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || unset "NODE_ANYTLS_RELAY[$_rp]"; done
-    # 清理后落盘：保证 relays.conf 与内存一致（BIND 行指向已不存在的中转 tag 被移除）
-    save_relays_to_file >/dev/null 2>&1 || true
+    # 仅当确有清理时才落盘：无条件 save 会按内存节点过滤 BIND，
+    # 节点未被 reload 载入（非标准 tag 等）时启动一次就静默丢绑定
+    local _rt _rp _cleaned=false
+    for _rp in "${!NODE_HY2_RELAY[@]}"; do _rt="${NODE_HY2_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || { unset 'NODE_HY2_RELAY[$_rp]'; _cleaned=true; }; done
+    for _rp in "${!NODE_REALITY_RELAY[@]}"; do _rt="${NODE_REALITY_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || { unset 'NODE_REALITY_RELAY[$_rp]'; _cleaned=true; }; done
+    for _rp in "${!NODE_VLESS_TLS_RELAY[@]}"; do _rt="${NODE_VLESS_TLS_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || { unset 'NODE_VLESS_TLS_RELAY[$_rp]'; _cleaned=true; }; done
+    for _rp in "${!NODE_SOCKS5_RELAY[@]}"; do _rt="${NODE_SOCKS5_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || { unset 'NODE_SOCKS5_RELAY[$_rp]'; _cleaned=true; }; done
+    for _rp in "${!NODE_ANYTLS_RELAY[@]}"; do _rt="${NODE_ANYTLS_RELAY[$_rp]}"; [ -n "${RELAY_JSON[$_rt]:-}" ] || { unset 'NODE_ANYTLS_RELAY[$_rp]'; _cleaned=true; }; done
+    if $_cleaned; then
+        save_relays_to_file >/dev/null 2>&1 || true
+    fi
 }
 
 # ============================================================================
 # 清理备份与日志
 # ============================================================================
 cleanup_backups_and_logs() {
-    echo "================================================"
+    echo "=================================================="
     echo -e "${CYAN}${BOLD} 清理备份与日志${NC}"
-    echo "================================================"
+    echo "=================================================="
+    warn "将清理: 旧备份（每类保留最新 1 份）、残留临时文件，并瘦身系统日志（journal 全系统 / OpenRC messages 中的 sing-box 行）。"
+    local _confirm
+    read -rp "确认执行清理? (y/N): " _confirm || return 0
+    [[ "$_confirm" =~ ^[Yy]$ ]] || { info "已取消清理。"; return 0; }
     echo -e "${YELLOW}[1/4] 清理脚本备份（保留最新 1 份）${NC}"
-    local n
+    # 用 glob 数组计数/删除：避免 pipefail 下 ls 部分失败把计数清零，
+    # 也避免 ls|xargs 对含空格文件名拆分误删
+    local -a _files=()
+    local _f
     # [legacy] 以下清理旧版 /root/install.sh 备份，当前脚本已改用 /usr/local/lib/sing-box-manager/
-    n=$(ls /root/install.sh.bak* 2>/dev/null | wc -l) || n=0
-    if [ "$n" -gt 0 ]; then
-        info "当前共有 $n 个 install.sh 备份"
-        ls -t /root/install.sh.bak* 2>/dev/null | tail -n +2 | xargs -r rm -f 2>/dev/null || true
+    _files=(/root/install.sh.bak*)
+    [ -e "${_files[0]}" ] || _files=()
+    if [ ${#_files[@]} -gt 0 ]; then
+        info "当前共有 ${#_files[@]} 个 install.sh 备份"
+        # 按 mtime 排序保留最新 1 份
+        local _newest="${_files[0]}"
+        for _f in "${_files[@]}"; do [ "$_f" -nt "$_newest" ] && _newest="$_f"; done
+        for _f in "${_files[@]}"; do [ "$_f" != "$_newest" ] && rm -f -- "$_f"; done
         success "清理完成"
     else info "无 install.sh 备份"; fi
-    n=$(ls /usr/local/etc/sing-box/config.json.edit.bak.* /usr/local/etc/sing-box/config.json.bak.* 2>/dev/null | wc -l) || n=0
-    if [ "$n" -gt 0 ]; then
-        info "清理 $n 个 config.json 编辑备份（各保留最新 1 份）"
-        ls -t /usr/local/etc/sing-box/config.json.edit.bak.* 2>/dev/null | tail -n +2 | xargs -r rm -f 2>/dev/null || true
-        ls -t /usr/local/etc/sing-box/config.json.bak.* 2>/dev/null | tail -n +2 | xargs -r rm -f 2>/dev/null || true
-        success "config.json 备份清理完成"
-    fi
-    n=$(ls /usr/local/etc/sing-box/config.json.tmp.* /usr/local/etc/sing-box/.last_singbox_script_info.tmp.* 2>/dev/null | wc -l) || n=0
-    if [ "$n" -gt 0 ]; then
-        info "清理 $n 个校验失败/写入中断残留的临时文件"
-        rm -f /usr/local/etc/sing-box/config.json.tmp.* /usr/local/etc/sing-box/.last_singbox_script_info.tmp.* 2>/dev/null || true
+    local _pat
+    for _pat in "/usr/local/etc/sing-box/config.json.edit.bak.*" "/usr/local/etc/sing-box/config.json.bak.*"; do
+        # shellcheck disable=SC2206
+        _files=($_pat)
+        [ -e "${_files[0]}" ] || continue
+        info "清理 ${#_files[@]} 个 ${_pat##*/} 备份（保留最新 1 份）"
+        local _newest2="${_files[0]}"
+        for _f in "${_files[@]}"; do [ "$_f" -nt "$_newest2" ] && _newest2="$_f"; done
+        for _f in "${_files[@]}"; do [ "$_f" != "$_newest2" ] && rm -f -- "$_f"; done
+    done
+    _files=(/usr/local/etc/sing-box/config.json.tmp.* /usr/local/etc/sing-box/.last_singbox_script_info.tmp.*)
+    local -a _tmps=()
+    for _f in "${_files[@]}"; do [ -e "$_f" ] && _tmps+=("$_f"); done
+    if [ ${#_tmps[@]} -gt 0 ]; then
+        info "清理 ${#_tmps[@]} 个校验失败/写入中断残留的临时文件"
+        rm -f -- "${_tmps[@]}" 2>/dev/null || true
     fi
     echo ""; echo -e "${YELLOW}[2/4] 清理系统日志（注意：journal 瘦身作用于全系统日志，不只 sing-box）${NC}"
     if [ "$INIT_SYSTEM" == "openrc" ]; then
@@ -3948,12 +4303,12 @@ cleanup_backups_and_logs() {
             if [[ "$yn" =~ ^[Yy]$ ]]; then
                 local t
                 # 同目录临时文件 + rename 保证原子（与 cfg_commit/_cfg_commit_checked 约定一致；/tmp 跨文件系统 mv 非原子）
-                if ! t=$(mktemp "${SINGBOX_CONFIG_FILE}.tmp.XXXXXX"); then
+                if ! t=$(_cfg_tmp); then
                     error "创建临时文件失败，跳过日志级别修改。"
                 elif jq '.log.level="warn"' "$SINGBOX_CONFIG_FILE" > "$t" 2>/dev/null; then
                     if [ -n "$SINGBOX_CMD" ] && "$SINGBOX_CMD" check -c "$t" >/dev/null 2>&1; then
                         mv -f "$t" "$SINGBOX_CONFIG_FILE"; chmod 600 "$SINGBOX_CONFIG_FILE"
-                        svc_restart || true; sleep 1
+                        svc_restart || true; _wait_svc_active || true
                         svc_is_active && success "已改为 warn 并重启。" || error "重启失败，请查看实时日志。"
                     else rm -f "$t"; error "配置校验失败，未修改"; fi
                 else rm -f "$t"; error "修改配置失败"; fi
@@ -3979,13 +4334,29 @@ cleanup_backups_and_logs() {
             info "当前未设置定时清理"
             local add_cron; read -rp "是否设置每周日凌晨 3 点自动清理? (y/N): " add_cron || add_cron="n"
             if [[ "$add_cron" =~ ^[Yy]$ ]]; then
+                if [ -x /usr/local/bin/cleanbak ] && ! grep -q "sing-box-manager cleanbak" /usr/local/bin/cleanbak 2>/dev/null; then
+                    error "/usr/local/bin/cleanbak 已存在且非本脚本生成，拒绝挂载为 root 定时任务。请先确认其来源。"
+                    return 0
+                fi
                 if [ ! -x /usr/local/bin/cleanbak ]; then
                     info "生成 /usr/local/bin/cleanbak ..."
+                    rm -f /usr/local/bin/cleanbak
                     cat > /usr/local/bin/cleanbak <<'CLEANEOF'
 #!/bin/bash
-ls -t /root/install.sh.bak* 2>/dev/null | tail -n +2 | xargs -r rm -f
-ls -t /usr/local/etc/sing-box/config.json.edit.bak.* 2>/dev/null | tail -n +2 | xargs -r rm -f
-ls -t /usr/local/etc/sing-box/config.json.bak.* 2>/dev/null | tail -n +2 | xargs -r rm -f
+# sing-box-manager cleanbak（由 install.sh 生成，勿手动编辑）
+_clean_keep_newest() {
+    local -a files=()
+    local f newest
+    # shellcheck disable=SC2206
+    files=($1)
+    [ -e "${files[0]}" ] || return 0
+    newest="${files[0]}"
+    for f in "${files[@]}"; do [ "$f" -nt "$newest" ] && newest="$f"; done
+    for f in "${files[@]}"; do [ "$f" != "$newest" ] && rm -f -- "$f"; done
+}
+_clean_keep_newest '/root/install.sh.bak*'
+_clean_keep_newest '/usr/local/etc/sing-box/config.json.edit.bak.*'
+_clean_keep_newest '/usr/local/etc/sing-box/config.json.bak.*'
 rm -f /usr/local/etc/sing-box/config.json.tmp.* /usr/local/etc/sing-box/.last_singbox_script_info.tmp.* 2>/dev/null
 if [ -f /etc/alpine-release ]; then
     [ -f /var/log/messages ] && sed -i '/[[:space:]]sing-box\(\[[0-9]*\]\)\?:/d' /var/log/messages
@@ -4083,9 +4454,10 @@ export_anytls_client_config() {
 
     cp -f "$ANYTLS_CA_PEM" "$ca_path"; chmod 644 "$ca_path"
     info "根 CA 已导出: $ca_path"
-    if ! jq -n --arg server "$server_ip" --argjson port "$port" --arg password "$password" --arg sni "$sni" '
+    rm -f "$cfg_path"
+    if ! ( umask 077; jq -n --arg server "$server_ip" --argjson port "$port" --arg password "$password" --arg sni "$sni" '
         {outbounds:[{type:"anytls",tag:"anytls-pinning",server:$server,server_port:$port,password:$password,
-            tls:{enabled:true,server_name:$sni,certificate_path:"/path/to/anytls-ca.pem"}}]}' > "$cfg_path"; then
+            tls:{enabled:true,server_name:$sni,certificate_path:"/path/to/anytls-ca.pem"}}]}' > "$cfg_path" ); then
         error "生成客户端配置失败"; rm -f "$cfg_path"; return 1
     fi
     chmod 600 "$cfg_path"
@@ -4108,6 +4480,11 @@ export_anytls_client_config() {
 # ============================================================================
 manage_singbox() {
     local action="$1"
+    if [ "$action" == "view_config" ]; then
+        if [ -f "$SINGBOX_CONFIG_FILE" ]; then info "当前配置文件:"; cat "$SINGBOX_CONFIG_FILE"
+        else error "配置文件不存在: $SINGBOX_CONFIG_FILE"; fi
+        return 0
+    fi
     if [ -z "$SINGBOX_CMD" ]; then
         find_and_set_singbox_cmd
         if [ -z "$SINGBOX_CMD" ]; then
@@ -4117,6 +4494,9 @@ manage_singbox() {
     fi
     case "$action" in
         start)
+            if [ -f "$SINGBOX_CONFIG_FILE" ] && ! "$SINGBOX_CMD" check -c "$SINGBOX_CONFIG_FILE"; then
+                error "配置检查失败，无法启动，请先修复。"; return 0
+            fi
             svc_start || true
             if svc_is_active; then success "Sing-box 服务已启动。"
             else error "启动失败。"; svc_log_tail 20 || true; fi ;;
@@ -4131,7 +4511,7 @@ manage_singbox() {
                     error "配置检查失败，无法重启，请先修复。"; return 0
                 fi
             fi
-            svc_restart || true; sleep 1
+            svc_restart || true; _wait_svc_active || true
             if svc_is_active; then success "Sing-box 服务已重启。"
             else error "重启失败。"; svc_log_tail 20 || true; fi ;;
         status) svc_status || true ;;
@@ -4142,8 +4522,8 @@ manage_singbox() {
         edit_config)
             if [ ! -f "$SINGBOX_CONFIG_FILE" ]; then error "配置文件不存在"; return 0; fi
             local bak
-        bak="${SINGBOX_CONFIG_FILE}.edit.bak.$(date +%s)"
-            cp -f "$SINGBOX_CONFIG_FILE" "$bak"
+        bak="${SINGBOX_CONFIG_FILE}.edit.bak.$(date +%s).$$"
+            cp -f "$SINGBOX_CONFIG_FILE" "$bak"; chmod 600 "$bak" 2>/dev/null || true
             if command -v nano &>/dev/null; then nano "$SINGBOX_CONFIG_FILE"
             elif command -v vim &>/dev/null; then vim "$SINGBOX_CONFIG_FILE"
             else error "nano/vim 未安装，请手动编辑: $SINGBOX_CONFIG_FILE"; rm -f "$bak"; return 0; fi
@@ -4155,7 +4535,7 @@ manage_singbox() {
             success "配置语法正确。"
             local rc; read -rp "是否立即重启并重载节点信息? (y/N): " rc || rc="n"
             if [[ ! "$rc" =~ ^[Yy]$ ]]; then info "已保留修改，未重启。备份: ${bak}"; return 0; fi
-            svc_restart || true; sleep 2
+            svc_restart || true; _wait_svc_active || true
             if svc_is_active; then
                 success "已重启，新配置生效。"; reload_nodes_from_config || true
                 # 手动删除 inbound 后，relays.conf 里指向已删端口的 BIND 记录会在下次启动被重新加载，重写并按现存节点过滤
@@ -4165,7 +4545,7 @@ manage_singbox() {
                 error "启动失败！新配置可能有语义错误。"; svc_log_tail 20 || true
                 local rb; read -rp "是否回滚到修改前配置? (Y/n): " rb || rb="y"
                 if [[ ! "$rb" =~ ^[Nn]$ ]]; then
-                    cp -f "$bak" "$SINGBOX_CONFIG_FILE"; svc_restart || true; sleep 1
+                    cp -f "$bak" "$SINGBOX_CONFIG_FILE"; svc_restart || true; _wait_svc_active || true
                     if svc_is_active; then success "已回滚并恢复。"; rm -f "$bak"
                     else error "回滚后仍失败，请查看实时日志。"; fi
                 fi
@@ -4176,7 +4556,7 @@ manage_singbox() {
 }
 service_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 服务控制${NC}"
         echo "================================================"
@@ -4197,7 +4577,7 @@ service_menu() {
 }
 network_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 网络设置${NC}"
         echo "================================================"
@@ -4218,7 +4598,7 @@ network_menu() {
 }
 maintenance_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 系统维护${NC}"
         echo "================================================"
@@ -4239,7 +4619,7 @@ maintenance_menu() {
 }
 uninstall_menu() {
     while true; do
-        clear
+        clear 2>/dev/null || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 卸载${NC}"
         echo "================================================"
@@ -4261,7 +4641,7 @@ uninstall_menu() {
 # 主菜单（重构：10 个顶层项 + 子菜单，分组清晰）
 # ============================================================================
 show_menu() {
-    clear; print_header
+    clear 2>/dev/null || true; print_header
     local ver="未安装"
     if [ -n "$SINGBOX_CMD" ] && [ -x "$SINGBOX_CMD" ]; then
         ver=$("$SINGBOX_CMD" version 2>/dev/null | awk '{print $3}' | head -1 || echo "未知")
@@ -4305,6 +4685,18 @@ show_menu() {
 # 入口（支持 CLI: renew-anytls 用于 cron 自动续期）
 # ============================================================================
 main_entry() {
+    case "${1:-}" in
+        -h|--help|help)
+            echo "用法: bash install.sh [renew-anytls]"
+            echo "  无参数        进入交互式菜单（需 root）"
+            echo "  renew-anytls  非交互续期 AnyTLS 证书（供 cron 调用）"
+            echo "  --help        显示本帮助"
+            return 0 ;;
+        ""|renew-anytls) ;;
+        *)
+            echo "[ERROR] 未知参数: $1（仅支持 renew-anytls / --help）" >&2
+            return 2 ;;
+    esac
     check_root
     # 非交互 CLI 分支提前：只做续期所需的最小初始化，
     # 避免 cron 环境下触发交互式依赖安装/无关加载导致续期静默失败
@@ -4329,5 +4721,8 @@ main_entry() {
         show_menu
     done
 }
-main_entry "$@"
-exit 0
+# source 时只定义函数不执行（便于测试/复用）；直接运行或 pipe 运行时执行入口
+if [ -z "${BASH_SOURCE[0]:-}" ] || [ "${BASH_SOURCE[0]}" == "$0" ]; then
+    main_entry "$@"
+    exit $?
+fi
