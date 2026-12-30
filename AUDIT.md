@@ -179,7 +179,7 @@ cfg 结构校验、inbound 双栈、持久化/中转往返与悬空清理、tag 
 ## 6. 变更文件
 
 - `x-install.sh`：上述修复（git diff 见仓库）。
-- `tests/run-tests.sh`：新增 108 项回归测试（可重复运行，不碰系统路径）。
+- `tests/run-tests.sh`：新增 155 项回归测试（可重复运行，不碰系统路径）。
 - `AUDIT.md`：本报告。
 
 ## 7. 真机 bug 修复（用户 Alpine / Debian 实测反馈）
@@ -239,3 +239,61 @@ bash tests/run-tests.sh     # PASS=108 FAIL=0，退出码 0
 
 仍未在真机 Alpine/Debian 上复测（本机无 xray 内核、按安全边界不改系统）；
 建议用户在两台机器上各装一个节点确认，并反馈结果。
+
+## 8. 菜单 9 卸载不干净（用户实测反馈）
+
+### 8.1 根因
+
+- 主菜单 9 进卸载子菜单，选项 1 `_uninstall_xray` 只删服务文件、证书、
+  持久化/中转文件与 `xr`，不删 `config.json`/配置目录/备份、
+  `/usr/local/share/xray`（geo 数据）、`/var/log/xray`、`/var/run/xray.pid`、
+  `xray@.service` 模板与 `xray.service.d` drop-in；
+- 二进制仅当 `.xray-binary.by-script` marker 存在才删，旧版或官方脚本
+  安装的 `/usr/local/bin/xray` 无 marker 时必然残留；
+- 选项 2 `_uninstall_all` 要求输入 `yes`，且仍漏上述路径；
+- 全部 `rm ... 2>/dev/null || true` 吞错误，未复查残留就报“已卸载”。
+
+### 8.2 修复
+
+- 主菜单 9 直接一键卸载全部，不再进子菜单、不再问保留证书
+  （`uninstall_menu`/`_uninstall_xray` 保留为兼容别名，统一走全部卸载）。
+- 确认前列出删除清单并警告不可逆（节点/UUID/密码/私钥/证书全删）；
+  单次 `(y/N)` 确认，`y/Y` 执行，其他/回车/EOF 取消且不删任何内容。
+- 删除范围：停止+禁用服务（systemd `disable --now` + 删 unit 后
+  `daemon-reload`/`reset-failed`；OpenRC `rc-service stop` +
+  `rc-update del`，服务不存在容错）；`xray.service`、`xray@.service`、
+  `xray.service.d`、`/etc/init.d/xray`；`/usr/local/bin/xray`
+  （无 marker 也删，清单明示）及 marker 指向的异路径二进制
+  （仅 basename=`xray` 的普通文件/链接）；配置目录整目录
+  （config/备份/`.cfg-tmp.*`/持久化/relays/marker）；`/etc/xray`
+  （含证书）、`/etc/xray-certs`、`/usr/local/share/xray`、
+  `/usr/local/lib/xray-manager`、`/usr/local/bin/xr`、
+  `/var/log/xray`、`/var/run/xray.pid`；清空内存节点状态。
+- 不删用户下载的 `x-install.sh` 原文件（清单与完成提示均说明，
+  需手动删），不删系统依赖包。
+- 安全：全部删除目标先经 `_uninstall_path_safe` 全量校验
+  （绝对路径、非根/系统目录、无 `..`、basename 必须与预期一致），
+  任一不安全（如配置目录被环境覆盖成 `/`）整体拒绝、什么都不删。
+  路径变量改为可环境覆盖（默认不变）以便测试，校验保证覆盖不致灾难删除。
+- 逐项删除并记录失败，结束后复查残留：全部干净才报成功，
+  有残留列出路径并返回非 0。重复卸载幂等（无文件正常完成）。
+
+### 8.3 测试
+
+临时目录搭全套假路径 + mock systemctl/rc-service/rc-update，新增覆盖：
+菜单 9 直达与 `(y/N)` 提示静态断言、路径校验器拒绝 `/`/`/etc`/
+basename 不符/相对路径、输入 n/回车/EOF 不删、输入 y 全删
+（含无 marker 二进制、marker 异路径二进制、模板/drop-in/备份/日志/pid）
+且内存清空与原脚本保留、systemd/OpenRC 服务命令、重复卸载幂等、
+危险路径整体拒绝、rm 失败时残留列出且返回非 0。
+
+```bash
+bash -n x-install.sh        # 通过
+bash tests/run-tests.sh     # PASS=155 FAIL=0，退出码 0
+```
+
+剩余风险：未在真机 systemd/OpenRC 上复测服务禁用与 unit 清理；
+若用户把配置/证书目录自定义为 basename 非预期值，卸载会安全拒绝
+该项并整体中止，需手动删除；卸载后若再次运行下载的脚本，
+`ensure_xr_shortcut` 会重新创建 `xr` 与受保护副本（脚本自身行为，
+彻底清除需同时手动删 `x-install.sh` 原文件）。

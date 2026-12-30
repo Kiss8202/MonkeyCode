@@ -38,19 +38,25 @@ XRAY_INSTALL_PATH_EXPECTED="${XRAY_INSTALL_PATH_EXPECTED:-/usr/local/bin/xray}"
 XRAY_SHARE_DIR="${XRAY_SHARE_DIR:-/usr/local/share/xray}"
 # OpenRC/Alpine 直装发行包时可选指定版本（latest 或如 v26.1.23）
 XRAY_VERSION="${XRAY_VERSION:-latest}"
-XRAY_CONFIG_DIR="/usr/local/etc/xray"
-XRAY_CONFIG_FILE="${XRAY_CONFIG_DIR}/config.json"
-XRAY_SERVICE_FILE="/etc/systemd/system/xray.service"
-PERSISTENT_INFO_FILE="${XRAY_CONFIG_DIR}/.last_xray_script_info"
-RELAY_FILE="${XRAY_CONFIG_DIR}/relays.conf"
-# 二进制归属标记：仅本脚本安装的内核才允许在卸载时删除
-XRAY_BIN_MARKER="${XRAY_CONFIG_DIR}/.xray-binary.by-script"
+XRAY_CONFIG_DIR="${XRAY_CONFIG_DIR:-/usr/local/etc/xray}"
+XRAY_CONFIG_FILE="${XRAY_CONFIG_FILE:-${XRAY_CONFIG_DIR}/config.json}"
+XRAY_SERVICE_FILE="${XRAY_SERVICE_FILE:-/etc/systemd/system/xray.service}"
+XRAY_OPENRC_SERVICE_FILE="${XRAY_OPENRC_SERVICE_FILE:-/etc/init.d/xray}"
+XRAY_MANAGER_DIR="${XRAY_MANAGER_DIR:-/usr/local/lib/xray-manager}"
+XR_SHORTCUT="${XR_SHORTCUT:-/usr/local/bin/xr}"
+XRAY_LOG_DIR="${XRAY_LOG_DIR:-/var/log/xray}"
+XRAY_PID_FILE="${XRAY_PID_FILE:-/var/run/xray.pid}"
+PERSISTENT_INFO_FILE="${PERSISTENT_INFO_FILE:-${XRAY_CONFIG_DIR}/.last_xray_script_info}"
+RELAY_FILE="${RELAY_FILE:-${XRAY_CONFIG_DIR}/relays.conf}"
+# 二进制归属标记：记录脚本安装的内核路径（卸载时一并清理，见 _uninstall_all）
+XRAY_BIN_MARKER="${XRAY_BIN_MARKER:-${XRAY_CONFIG_DIR}/.xray-binary.by-script}"
 # 证书按端口隔离，避免多节点共享一张证书导致换 CN 时旧节点指纹失效
-CERT_ROOT="/etc/xray/certs"
+XRAY_ETC_DIR="${XRAY_ETC_DIR:-/etc/xray}"
+CERT_ROOT="${CERT_ROOT:-${XRAY_ETC_DIR}/certs}"
 HY2_CERT_ROOT="${CERT_ROOT}/hy2"
 VLESS_TLS_CERT_ROOT="${CERT_ROOT}/vless-tls"
 # 兼容旧版共享证书目录（卸载时一并清理）
-LEGACY_XRAY_CERT_DIR="/etc/xray-certs"
+LEGACY_XRAY_CERT_DIR="${LEGACY_XRAY_CERT_DIR:-/etc/xray-certs}"
 
 # --- 默认端口（可用环境变量覆盖；修改这里即生效）---
 DEFAULT_REALITY_PORT="${DEFAULT_REALITY_PORT:-443}"
@@ -473,7 +479,7 @@ _reality_priv_from_cfg() {
 # xr 快捷命令（路径加引号，兼容含空格路径）
 # ============================================================================
 install_script_shortcut() {
-    local dir name src shortcut="/usr/local/bin/xr"
+    local dir name src shortcut="$XR_SHORTCUT"
     dir=$(cd "$(dirname "$0")" && pwd) || { error "无法确定脚本所在目录。"; return 1; }
     name=$(basename "$0"); src="${dir}/${name}"
     if [ "$src" == "$shortcut" ]; then
@@ -485,7 +491,7 @@ install_script_shortcut() {
         info "如需 xr 快捷命令，请先下载脚本文件到本地再执行。"
         return 1
     fi
-    local pdir="/usr/local/lib/xray-manager"
+    local pdir="$XRAY_MANAGER_DIR"
     local protected="${pdir}/xray-manager.sh"
     mkdir -p "$pdir"; chmod 755 "$pdir"
     [ -L "$protected" ] && rm -f "$protected"
@@ -505,7 +511,7 @@ install_script_shortcut() {
 }
 
 ensure_xr_shortcut() {
-    local xr="/usr/local/bin/xr" sp protected="/usr/local/lib/xray-manager/xray-manager.sh"
+    local xr="$XR_SHORTCUT" sp protected="${XRAY_MANAGER_DIR}/xray-manager.sh"
     sp=$(readlink -f "$0" 2>/dev/null || echo "$0")
     [[ "$sp" == "/dev/fd/"* || "$sp" == "-" || "$sp" == "$xr" ]] && return 0
     [ -f "$sp" ] || return 0
@@ -1569,7 +1575,7 @@ supervisor="supervise-daemon"
 command="${XRAY_CMD}"
 command_args="run -config ${XRAY_CONFIG_FILE}"
 command_background=true
-pidfile="/var/run/xray.pid"
+pidfile="${XRAY_PID_FILE}"
 respawn_delay=10
 respawn_max=0
 depend() {
@@ -1577,11 +1583,11 @@ depend() {
     after firewall
 }
 EOF
-        if [ -f /etc/init.d/xray ] && cmp -s "$tmp" /etc/init.d/xray; then
+        if [ -f "$XRAY_OPENRC_SERVICE_FILE" ] && cmp -s "$tmp" "$XRAY_OPENRC_SERVICE_FILE"; then
             rm -f "$tmp"; info "OpenRC 服务未变化，跳过重写。"; return 0
         fi
-        mv -f "$tmp" /etc/init.d/xray || { rm -f "$tmp"; error "写入 OpenRC 服务文件失败。"; return 1; }
-        chmod 755 /etc/init.d/xray
+        mv -f "$tmp" "$XRAY_OPENRC_SERVICE_FILE" || { rm -f "$tmp"; error "写入 OpenRC 服务文件失败。"; return 1; }
+        chmod 755 "$XRAY_OPENRC_SERVICE_FILE"
         svc_enable || warn "设置 OpenRC 开机自启失败，请手动执行: rc-update add xray default"
         success "OpenRC 服务已创建并设为开机自启。"
     else
@@ -3466,52 +3472,37 @@ _cleanup_backups() {
     fi
 }
 
-uninstall_menu() {
-    while true; do
-        clear || true
-        echo "================================================"
-        echo -e "${CYAN}${BOLD} 卸载${NC}"
-        echo "================================================"
-        echo " 1. 卸载 Xray（可选保留配置/证书）"
-        echo " 2. 一键完全卸载（删除全部数据）"
-        echo " 0. 返回"
-        echo "================================================"
-        local c; read -rp "请选择 [0-2]: " c || return
-        case "$c" in
-            1) _uninstall_xray; pause ;;
-            2) _uninstall_all; pause ;;
-            0) return ;;
-            *) warn "无效选项"; sleep 1 ;;
-        esac
-    done
+# ============================================================================
+# 一键卸载全部（主菜单 9）：单次 y/N 确认，删除全部脚本相关内容
+# ============================================================================
+# 删除目标安全校验：必须是绝对路径、非根/系统目录、无 .. 组件，
+# 且 basename 必须与预期一致（防环境变量被覆盖成 /、/etc 等灾难路径）。
+# $1=路径 $2=预期 basename
+_uninstall_path_safe() {
+    local path="$1" want="$2"
+    [ -n "$path" ] && [ -n "$want" ] || return 1
+    case "$path" in
+        /*) ;;
+        *) return 1 ;;
+    esac
+    case "$path" in
+        *$'\n'*|*/../*|*/..|*//*) return 1 ;;
+    esac
+    # 去掉尾部斜杠后复查（/ 本身在此被拒）
+    while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+    [ "$path" != "/" ] || return 1
+    case "$path" in
+        /bin|/boot|/dev|/etc|/home|/lib|/lib64|/opt|/proc|/root|/run|/sbin|/sys|/tmp|/usr|/usr/bin|/usr/lib|/usr/local|/usr/local/bin|/usr/local/etc|/usr/local/lib|/usr/local/share|/var|/var/log|/var/run) return 1 ;;
+    esac
+    [ "$(basename "$path")" == "$want" ] || return 1
+    # 至少两级目录，避免 /xray 这类顶层路径
+    case "${path%/*}" in
+        ""|"/") return 1 ;;
+    esac
+    return 0
 }
 
-_uninstall_xray() {
-    info "正在卸载 Xray..."
-    svc_stop &>/dev/null || true
-    svc_disable &>/dev/null || true
-    local keep_cert=false yn
-    if [ "${1:-}" == "force" ]; then
-        keep_cert=false
-    else
-        read -rp "保留证书文件？(y/N): " yn || yn="n"
-        [[ "$yn" =~ ^[Yy]$ ]] && keep_cert=true
-    fi
-    # 仅删除本脚本安装的内核
-    if [ -f "$XRAY_BIN_MARKER" ]; then
-        rm -f "$XRAY_INSTALL_PATH_EXPECTED" 2>/dev/null || true
-    fi
-    rm -f "$XRAY_SERVICE_FILE" /etc/init.d/xray 2>/dev/null || true
-    svc_daemon_reload || true
-    rm -f "$XRAY_BIN_MARKER"
-    if [ "$keep_cert" == "false" ]; then
-        warn "即将删除证书目录: $CERT_ROOT"
-        rm -rf "$CERT_ROOT" "$LEGACY_XRAY_CERT_DIR" 2>/dev/null || true
-    fi
-    rm -f "$PERSISTENT_INFO_FILE" "$RELAY_FILE" 2>/dev/null || true
-    rm -rf /usr/local/lib/xray-manager 2>/dev/null || true
-    rm -f /usr/local/bin/xr 2>/dev/null || true
-    # 同步清空内存状态，避免卸载后菜单仍显示/展示已删除节点
+_uninstall_clear_memory() {
     NODE_HY2_PASSWORD=(); NODE_HY2_OBFS=(); NODE_HY2_SNI=()
     NODE_HY2_UDPHOP_MODE=(); NODE_HY2_UDPHOP_INTERVAL=(); NODE_HY2_UDPHOP_REMOTE=()
     NODE_REALITY_UUID=(); NODE_REALITY_PUBLIC_KEY=(); NODE_REALITY_SNI=()
@@ -3529,16 +3520,127 @@ _uninstall_xray() {
     NODE_HY2_RELAY=(); NODE_REALITY_RELAY=(); NODE_VLESS_TLS_RELAY=()
     NODE_SOCKS5_RELAY=(); NODE_XHTTP_TLS_RELAY=(); NODE_XHTTP_REALITY_RELAY=()
     RELAY_JSON=(); RELAY_DESC=(); DOMAIN_ROUTES=()
-    success "Xray 已卸载。"
+    CFG_INBOUNDS="[]"; XRAY_CMD=""
 }
 
+# 兼容旧入口：不再提供“保留证书/部分卸载”，统一走一键全部卸载
+uninstall_menu() { _uninstall_all; }
+_uninstall_xray() { _uninstall_all; }
+
 _uninstall_all() {
-    info "一键完全卸载 Xray（删除全部配置/证书/数据）"
-    local yn; read -rp "确认执行？此操作不可逆 (yes/NO): " yn || return
-    [ "$yn" == "yes" ] || { info "已取消。"; return; }
-    _uninstall_xray force
-    rm -rf "${XRAY_CONFIG_DIR:?}" 2>/dev/null || true
-    success "已完全卸载。"
+    local svc_dir marker_bin="" yn
+    svc_dir=$(dirname "$XRAY_SERVICE_FILE")
+    # marker 指向的二进制（与默认路径不同时一并删；只接受 basename=xray 的普通文件/链接）
+    if [ -f "$XRAY_BIN_MARKER" ]; then
+        IFS= read -r marker_bin < "$XRAY_BIN_MARKER" || marker_bin=""
+        marker_bin="${marker_bin%$'\r'}"
+        if [ -n "$marker_bin" ] && [ "$marker_bin" != "$XRAY_INSTALL_PATH_EXPECTED" ]; then
+            if _uninstall_path_safe "$marker_bin" "xray" && { [ -f "$marker_bin" ] || [ -L "$marker_bin" ]; }; then
+                : # 合法，加入清单
+            else
+                warn "二进制标记指向的路径不安全或不存在，已跳过（不删除）: $marker_bin"
+                marker_bin=""
+            fi
+        else
+            marker_bin=""
+        fi
+    fi
+    # 删除清单：路径|预期 basename（逐项安全校验后才执行）
+    local -a targets=(
+        "$XRAY_SERVICE_FILE|xray.service"
+        "$svc_dir/xray@.service|xray@.service"
+        "$svc_dir/xray.service.d|xray.service.d"
+        "$XRAY_OPENRC_SERVICE_FILE|xray"
+        "$XRAY_INSTALL_PATH_EXPECTED|xray"
+        "$XRAY_CONFIG_DIR|xray"
+        "$XRAY_ETC_DIR|xray"
+        "$CERT_ROOT|certs"
+        "$LEGACY_XRAY_CERT_DIR|xray-certs"
+        "$XRAY_SHARE_DIR|xray"
+        "$XRAY_MANAGER_DIR|xray-manager"
+        "$XR_SHORTCUT|xr"
+        "$XRAY_LOG_DIR|xray"
+        "$XRAY_PID_FILE|xray.pid"
+    )
+    [ -n "$marker_bin" ] && targets+=("$marker_bin|xray")
+    # 去重（CERT_ROOT 通常在 XRAY_ETC_DIR 之内，清单不重复列）
+    local t; local -A _seen=(); local -a _dedup=()
+    for t in "${targets[@]}"; do
+        [ -n "${_seen[${t%|*}]:-}" ] && continue
+        _seen["${t%|*}"]=1; _dedup+=("$t")
+    done
+    targets=("${_dedup[@]}")
+
+    echo "=================================================="
+    echo -e "${RED}${BOLD} 一键卸载全部（Xray + 本脚本相关全部内容）${NC}"
+    echo "=================================================="
+    echo "将停止并禁用 xray 服务，并删除以下内容："
+    local path
+    for t in "${targets[@]}"; do
+        path="${t%|*}"
+        if [ -e "$path" ] || [ -L "$path" ]; then echo "  - $path"
+        else echo "  - $path（不存在，跳过）"; fi
+    done
+    echo "  （含配置/备份/持久化/中转、全部证书与私钥、geo 数据、xr 快捷命令）"
+    warn "此操作不可逆：全部节点、UUID、密码、私钥与证书将被删除，无法恢复！"
+    echo "不会删除：当前目录下你下载的 x-install.sh 原文件（如需请手动删除）、"
+    echo "          系统依赖包（jq/curl/openssl 等）。"
+    read -rp "确认一键卸载全部？(y/N): " yn || yn=""
+    if [[ ! "$yn" =~ ^[Yy]$ ]]; then
+        info "已取消，未删除任何内容。"
+        return 0
+    fi
+
+    # 先全量校验删除目标，任一不安全则整体拒绝、什么都不删
+    local want
+    for t in "${targets[@]}"; do
+        path="${t%|*}"; want="${t##*|}"
+        if ! _uninstall_path_safe "$path" "$want"; then
+            error "删除目标不安全，已拒绝卸载（未删除任何内容）: $path"
+            return 1
+        fi
+    done
+
+    info "正在停止并禁用 xray 服务..."
+    if [ "$INIT_SYSTEM" == "openrc" ]; then
+        rc-service xray stop >/dev/null 2>&1 || true
+        rc-update del xray default >/dev/null 2>&1 || true
+    else
+        $SVC_SYSTEMCTL disable --now xray >/dev/null 2>&1 || true
+    fi
+
+    local -a failed=()
+    for t in "${targets[@]}"; do
+        path="${t%|*}"
+        while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+        [ -e "$path" ] || [ -L "$path" ] || continue
+        if ! rm -rf -- "$path"; then
+            failed+=("$path")
+        fi
+    done
+
+    if [ "$INIT_SYSTEM" != "openrc" ]; then
+        $SVC_SYSTEMCTL daemon-reload >/dev/null 2>&1 || true
+        $SVC_SYSTEMCTL reset-failed xray >/dev/null 2>&1 || true
+    fi
+
+    _uninstall_clear_memory
+
+    # 复查残留：全部干净才报成功
+    local -a residual=()
+    for t in "${targets[@]}"; do
+        path="${t%|*}"
+        while [ "${#path}" -gt 1 ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+        if [ -e "$path" ] || [ -L "$path" ]; then residual+=("$path"); fi
+    done
+    if [ ${#failed[@]} -gt 0 ] || [ ${#residual[@]} -gt 0 ]; then
+        error "卸载未完全成功，以下内容仍残留（请手动检查权限后删除）："
+        for path in "${residual[@]}"; do echo "  - $path"; done
+        return 1
+    fi
+    success "已一键卸载全部：服务、二进制、配置、证书、数据与快捷命令均已删除。"
+    info "如需删除脚本原文件，请手动执行: rm -f ./x-install.sh（按实际路径）"
+    return 0
 }
 
 # ============================================================================
@@ -3721,7 +3823,7 @@ show_menu() {
     echo " 7. 编辑配置文件（校验+重启+重载，失败可回滚）"
     echo -e "${MAGENTA}${BOLD}━━━ 系统 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo " 8. 系统维护（更新内核 / 清理 / 重载节点）"
-    echo " 9. 卸载"
+    echo " 9. 一键卸载全部（删除 Xray 与脚本相关全部数据）"
     echo ""
     echo " 0. 退出"
     echo -e "${MAGENTA}${BOLD}════════════════════════════════════════${NC}"
@@ -3735,7 +3837,7 @@ show_menu() {
         6) service_menu ;;
         7) manage_xray "edit_config" || true; echo ""; pause ;;
         8) maintenance_menu ;;
-        9) uninstall_menu ;;
+        9) _uninstall_all; pause ;;
         0) exit 0 ;;
         *) error "无效选项，请输入 0 到 9。"; sleep 1 ;;
     esac

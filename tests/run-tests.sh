@@ -201,18 +201,6 @@ modify_node_config < "$TMP/in2" >/dev/null 2>&1
 check "改端口不覆盖同协议节点(443保留)" "11111111-1111-4111-8111-111111111111" "${NODE_REALITY_UUID[443]:-}"
 check "改端口不覆盖同协议节点(8443保留)" "22222222-2222-4222-8222-222222222222" "${NODE_REALITY_UUID[8443]:-}"
 
-# --- _uninstall_all 完全卸载不保留证书 + 清内存 (mock rm/svc) ---
-(
-    svc_stop() { :; }; svc_disable() { :; }; svc_daemon_reload() { :; }
-    rm() { echo "RM $*" >> "$TMP/rm_log"; }
-    NODE_REALITY_UUID[443]="x"
-    printf 'yes\ny\n' > "$TMP/in3"
-    _uninstall_all < "$TMP/in3" >/dev/null 2>&1
-    echo "nodes=${#NODE_REALITY_UUID[@]}"
-) > "$TMP/uninst_out"
-check_true "完全卸载删除证书目录(不问保留)" "grep -q 'RM -rf $CERT_ROOT' '$TMP/rm_log'"
-check "卸载后内存节点清空" "nodes=0" "$(cat "$TMP/uninst_out")"
-
 # --- TERM=dumb 菜单不退出异常 ---
 ( TERM=dumb; export TERM; XRAY_CMD=""; ( show_menu </dev/null >/dev/null 2>&1 ); echo "rc=$?" ) > "$TMP/menu_out"
 check "TERM=dumb show_menu EOF 正常退出" "rc=0" "$(cat "$TMP/menu_out")"
@@ -324,6 +312,148 @@ check "Alpine 写二进制标记" "$TMP/alpine1/bin/xray" "$(cat "$TMP/alpine1/e
 check_false "Alpine dgst 校验失败中止" "run_alpine_install '$TMP/alpine2' '0000000000000000000000000000000000000000000000000000000000000000'"
 check_true "校验失败不落盘二进制" "[ ! -e '$TMP/alpine2/bin/xray' ]"
 check_true "校验失败也不走官方脚本" "! grep -q 'install-release' '$MOCK_LOG'"
+
+# --- 菜单9 一键卸载全部 (y/N 确认, 全套假路径 + mock 服务命令) ---
+check_true "主菜单9直接一键卸载(无子菜单)" "grep -Fq '9) _uninstall_all; pause ;;' '$SCRIPT'"
+check_true "卸载确认提示为 (y/N)" "grep -Fq '确认一键卸载全部？(y/N): ' '$SCRIPT'"
+check_false "_uninstall_path_safe 拒绝根目录" "_uninstall_path_safe / xray"
+check_false "_uninstall_path_safe 拒绝 /etc" "_uninstall_path_safe /etc xray"
+check_false "_uninstall_path_safe 拒绝 basename 不符" "_uninstall_path_safe /usr/local/bin/bash xray"
+check_false "_uninstall_path_safe 拒绝相对路径" "_uninstall_path_safe relative/xray xray"
+check_true  "_uninstall_path_safe 接受正常路径" "_uninstall_path_safe /usr/local/etc/xray xray"
+
+# 搭全套假安装树: $1=根目录; 设置全部路径变量并建文件 (含无 marker 场景另行处理)
+setup_uninstall_tree() {
+    local R="$1"
+    INIT_SYSTEM="systemd"
+    XRAY_SERVICE_FILE="$R/systemd/xray.service"
+    XRAY_OPENRC_SERVICE_FILE="$R/init.d/xray"
+    XRAY_INSTALL_PATH_EXPECTED="$R/bin/xray"
+    XRAY_CONFIG_DIR="$R/etc-local/xray"; XRAY_CONFIG_FILE="$XRAY_CONFIG_DIR/config.json"
+    XRAY_BIN_MARKER="$XRAY_CONFIG_DIR/.xray-binary.by-script"
+    PERSISTENT_INFO_FILE="$XRAY_CONFIG_DIR/.last_xray_script_info"
+    RELAY_FILE="$XRAY_CONFIG_DIR/relays.conf"
+    XRAY_ETC_DIR="$R/etc/xray"; CERT_ROOT="$XRAY_ETC_DIR/certs"
+    HY2_CERT_ROOT="$CERT_ROOT/hy2"; VLESS_TLS_CERT_ROOT="$CERT_ROOT/vless-tls"
+    LEGACY_XRAY_CERT_DIR="$R/etc/xray-certs"
+    XRAY_SHARE_DIR="$R/share/xray"; XRAY_MANAGER_DIR="$R/lib/xray-manager"
+    XR_SHORTCUT="$R/bin/xr"; XRAY_LOG_DIR="$R/log/xray"; XRAY_PID_FILE="$R/run/xray.pid"
+    mkdir -p "$R/systemd/xray.service.d" "$R/init.d" "$R/bin" "$XRAY_CONFIG_DIR/.cfg-tmp.abc" \
+        "$HY2_CERT_ROOT/8443" "$LEGACY_XRAY_CERT_DIR" "$XRAY_SHARE_DIR" \
+        "$XRAY_MANAGER_DIR" "$XRAY_LOG_DIR" "$R/run" "$R/altbin" "$R/work"
+    echo svc > "$XRAY_SERVICE_FILE"; echo tpl > "$R/systemd/xray@.service"
+    echo drop > "$R/systemd/xray.service.d/override.conf"
+    echo openrc > "$XRAY_OPENRC_SERVICE_FILE"
+    echo bin > "$XRAY_INSTALL_PATH_EXPECTED"; echo altbin > "$R/altbin/xray"
+    echo '{}' > "$XRAY_CONFIG_FILE"; echo bak > "$XRAY_CONFIG_FILE.bak.123"
+    echo tmp > "$XRAY_CONFIG_DIR/.cfg-tmp.abc/config.json"
+    echo info > "$PERSISTENT_INFO_FILE"; echo relay > "$RELAY_FILE"
+    printf '%s\n' "$R/altbin/xray" > "$XRAY_BIN_MARKER"
+    echo cert > "$HY2_CERT_ROOT/8443/cert.pem"; echo legacy > "$LEGACY_XRAY_CERT_DIR/cert.pem"
+    echo geo > "$XRAY_SHARE_DIR/geoip.dat"; echo mgr > "$XRAY_MANAGER_DIR/xray-manager.sh"
+    echo xr > "$XR_SHORTCUT"; echo log > "$XRAY_LOG_DIR/access.log"; echo 123 > "$XRAY_PID_FILE"
+    echo script > "$R/work/x-install.sh"
+}
+# mock systemctl 记录调用
+cat > "$TMP/mock-systemctl" <<'EOS'
+#!/bin/bash
+echo "systemctl $*" >> "$MOCK_SVC_LOG"
+EOS
+chmod +x "$TMP/mock-systemctl"
+export MOCK_SVC_LOG="$TMP/svc_mock.log"
+
+# 输入 n / 回车 / EOF: 不删任何东西
+for ans in n "" EOF; do
+    R="$TMP/uninst-cancel-$ans"; [ "$ans" == "EOF" ] && R="$TMP/uninst-cancel-eof"
+    (
+        setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+        if [ "$ans" == "EOF" ]; then _uninstall_all </dev/null >/dev/null 2>&1
+        else printf '%s\n' "$ans" | _uninstall_all >/dev/null 2>&1; fi
+        echo "rc=$?"
+    ) > "$TMP/uninst_cancel_out"
+    check "卸载取消($ans)返回0" "rc=0" "$(cat "$TMP/uninst_cancel_out")"
+    check_true "卸载取消($ans)不删配置" "[ -f '$R/etc-local/xray/config.json' ]"
+    check_true "卸载取消($ans)不删二进制" "[ -f '$R/bin/xray' ]"
+done
+
+# 输入 y: 全删干净 (含 marker 指向的 alt 二进制), 内存清空, 原脚本保留
+R="$TMP/uninst-y"; : > "$MOCK_SVC_LOG"
+(
+    setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+    NODE_REALITY_UUID[443]="x"; NODE_HY2_PASSWORD[8443]="y"; RELAY_JSON[t]="{}"
+    printf 'y\n' > "$TMP/uninst_y_in"
+    _uninstall_all < "$TMP/uninst_y_in" > "$TMP/uninst_y_out" 2>&1
+    echo "rc=$? nodes=$(( ${#NODE_REALITY_UUID[@]} + ${#NODE_HY2_PASSWORD[@]} + ${#RELAY_JSON[@]} ))"
+) > "$TMP/uninst_y_rc"
+check "卸载y成功且内存清空" "rc=0 nodes=0" "$(cat "$TMP/uninst_y_rc")"
+for gone in "systemd/xray.service" "systemd/xray@.service" "systemd/xray.service.d" \
+            "init.d/xray" "bin/xray" "altbin/xray" "etc-local/xray" "etc/xray" \
+            "etc/xray-certs" "share/xray" "lib/xray-manager" "bin/xr" "log/xray" "run/xray.pid"; do
+    check_true "卸载y删除 $gone" "[ ! -e '$R/$gone' ]"
+done
+check_true "卸载y保留下载的 x-install.sh" "[ -f '$R/work/x-install.sh' ]"
+check_true "卸载y清单含不可逆警告" "grep -q '不可逆' '$TMP/uninst_y_out'"
+check_true "卸载y执行 disable --now" "grep -q 'systemctl disable --now xray' '$MOCK_SVC_LOG'"
+check_true "卸载y执行 daemon-reload" "grep -q 'systemctl daemon-reload' '$MOCK_SVC_LOG'"
+check_true "卸载y执行 reset-failed" "grep -q 'systemctl reset-failed xray' '$MOCK_SVC_LOG'"
+
+# 无 marker 时默认二进制也删 (旧版/官方脚本安装残留主因)
+R="$TMP/uninst-nomarker"
+(
+    setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+    rm -f "$XRAY_BIN_MARKER"
+    printf 'Y\n' | _uninstall_all >/dev/null 2>&1; echo "rc=$?"
+) > "$TMP/uninst_nm_rc"
+check "无marker卸载返回0" "rc=0" "$(cat "$TMP/uninst_nm_rc")"
+check_true "无marker也删默认二进制" "[ ! -e '$R/bin/xray' ]"
+
+# 幂等: 已卸载干净再跑一次仍成功
+(
+    setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+    printf 'y\n' | _uninstall_all >/dev/null 2>&1
+    printf 'y\n' | _uninstall_all >/dev/null 2>&1; echo "rc=$?"
+) > "$TMP/uninst_idem_rc"
+check "重复卸载幂等返回0" "rc=0" "$(cat "$TMP/uninst_idem_rc")"
+
+# 危险路径: 配置目录被覆盖成 / 时整体拒绝, 什么都不删
+R="$TMP/uninst-danger"
+(
+    setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+    XRAY_CONFIG_DIR="/"
+    printf 'y\n' | _uninstall_all > "$TMP/uninst_danger_out" 2>&1; echo "rc=$?"
+) > "$TMP/uninst_danger_rc"
+check "危险路径卸载拒绝返回非0" "rc=1" "$(cat "$TMP/uninst_danger_rc")"
+check_true "危险路径拒绝时不删二进制" "[ -f '$R/bin/xray' ]"
+check_true "危险路径拒绝时不删证书" "[ -f '$R/etc/xray/certs/hy2/8443/cert.pem' ]"
+
+# 残留复查: rm 对日志目录失败时返回非0并列出残留, 不假装成功
+R="$TMP/uninst-residual"
+(
+    setup_uninstall_tree "$R"; SVC_SYSTEMCTL="$TMP/mock-systemctl"
+    rm() {
+        local a
+        for a in "$@"; do [ "$a" == "$XRAY_LOG_DIR" ] && return 1; done
+        command rm "$@"
+    }
+    printf 'y\n' | _uninstall_all > "$TMP/uninst_res_out" 2>&1; echo "rc=$?"
+) > "$TMP/uninst_res_rc"
+check "有残留时卸载返回非0" "rc=1" "$(cat "$TMP/uninst_res_rc")"
+check_true "残留清单列出日志目录" "grep -q '$R/log/xray' '$TMP/uninst_res_out'"
+check_true "残留外其余已删" "[ ! -e '$R/etc-local/xray' ]"
+
+# OpenRC: rc-service stop + rc-update del, init 文件删除
+R="$TMP/uninst-openrc"; : > "$TMP/rc_mock.log"
+(
+    setup_uninstall_tree "$R"; INIT_SYSTEM="openrc"
+    rc-service() { echo "rc-service $*" >> "$TMP/rc_mock.log"; }
+    rc-update() { echo "rc-update $*" >> "$TMP/rc_mock.log"; }
+    printf 'y\n' | _uninstall_all >/dev/null 2>&1; echo "rc=$?"
+) > "$TMP/uninst_rc_rc"
+check "OpenRC卸载返回0" "rc=0" "$(cat "$TMP/uninst_rc_rc")"
+check_true "OpenRC执行 rc-service stop" "grep -q 'rc-service xray stop' '$TMP/rc_mock.log'"
+check_true "OpenRC执行 rc-update del" "grep -q 'rc-update del xray default' '$TMP/rc_mock.log'"
+check_true "OpenRC删除 init 文件" "[ ! -e '$R/init.d/xray' ]"
+
 
 echo "----------------------------------------"
 echo "PASS=$PASS FAIL=$FAIL"
