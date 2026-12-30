@@ -163,6 +163,16 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("UDP节点时嗅探QUIC", !!cfgUdp.sniffer.sniff.QUIC);
 }
 {
+  // 广告优先 + 浏览器自带 DoH 拦截
+  const cfg = main({ proxies: [node("美国 01")] });
+  const idxAds = cfg.rules.indexOf("RULE-SET,ADS,🎬 视频广告");
+  const idxDirect = cfg.rules.findIndex(r => r.startsWith("DOMAIN-SUFFIX,deepseek.com"));
+  check("广告规则排在自定义直连之前", idxAds > -1 && idxAds < idxDirect, `ads=${idxAds} direct=${idxDirect}`);
+  check("拦截Chrome/Firefox自带DoH", cfg.rules.includes("DOMAIN,dns.google,REJECT") &&
+    cfg.rules.includes("DOMAIN,mozilla.cloudflare-dns.com,REJECT"));
+  check("不拦截自用DoH上游", !cfg.rules.some(r => r.includes("dns.alidns.com") || r.includes("doh.pub")));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

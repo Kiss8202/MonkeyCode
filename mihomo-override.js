@@ -572,10 +572,19 @@ const main = (config, profileName) => {
     "DOMAIN-SUFFIX,stun.cloudflare.com,REJECT-DROP",
     "DOMAIN-REGEX,^stun[0-9]*\\.,REJECT-DROP",
     "DOMAIN-REGEX,^turn[0-9]*\\.,REJECT-DROP",
+    // 拦截浏览器/应用自带 DoH，强制回落本地 DNS（防 DNS 泄露/绕过分流）；REJECT 快速失败避免等超时
+    ...["dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+      "security.cloudflare-dns.com", "family.cloudflare-dns.com", "one.one.one.one",
+      "dns.quad9.net", "dns9.quad9.net", "dns10.quad9.net", "dns11.quad9.net",
+      "doh.opendns.com", "dns.adguard-dns.com", "unfiltered.adguard-dns.com", "family.adguard-dns.com",
+      "doh.cleanbrowsing.org", "dns.nextdns.io", "dns.controld.com", "doh.libredns.gr"
+    ].map((d) => "DOMAIN," + d + ",REJECT"),
+    "DOMAIN-SUFFIX,dns.mullvad.net,REJECT",
 
+    // 广告优先：排在自定义直连之前，直连域名下的广告域名也拦截（误伤时把🎬视频广告组切 DIRECT 放行）
+    "RULE-SET,ADS,🎬 视频广告",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),
-    "RULE-SET,ADS,🎬 视频广告",
     // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
     // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
     // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名

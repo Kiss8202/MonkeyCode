@@ -90,3 +90,9 @@
 - 有 UDP 系节点（QUIC 不拦截）时开启 QUIC 嗅探，域名规则对 QUIC 流量生效。
 - 规则补 `lan`/`home.arpa` 直连、NTP(123) 直连、STUN/TURN 子域名正则拦截（WebRTC 泄露面补齐）。
 - 回归测试增至 57 项，全部通过。
+
+## 追加优化：广告优先 + 拦截浏览器自带 DoH（2026-12-30）
+
+- `RULE-SET,ADS` 移到自定义直连之前，直连域名下的广告域名也拦截；误伤时把 🎬 视频广告组切 DIRECT 放行。
+- 拦截浏览器/应用自带 DoH 域名（dns.google、*.cloudflare-dns.com、quad9、adguard、nextdns、mullvad 等），用 REJECT 快速失败促其回落本地 DNS；不拦自用上游 dns.alidns.com/doh.pub 与 8.8.8.8/1.1.1.1 IP 形式 DoH。
+- 回归测试增至 60 项，全部通过。
