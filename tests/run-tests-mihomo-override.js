@@ -187,6 +187,15 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     stream.proxies.includes("👋 手动切换") && stream.proxies.includes("DIRECT"));
 }
 {
+  const cfg = main({ proxies: [node("美国 01")] });
+  const idxDl = cfg.rules.findIndex(r => r.includes("dl-[a-z0-9-]"));
+  const idxApi = cfg.rules.indexOf("DOMAIN-SUFFIX,mypikpak.com,🌍 总出口");
+  const idxCn = cfg.rules.indexOf("GEOSITE,cn,DIRECT");
+  check("PikPak API走代理且排在geosite:cn之前", idxApi > -1 && idxApi < idxCn, `api=${idxApi} cn=${idxCn}`);
+  check("PikPak下载CDN直连且排在代理规则之前", idxDl > -1 && idxDl < idxApi, `dl=${idxDl} api=${idxApi}`);
+  check("PikPak域名DNS走海外DoH", !!cfg.dns["nameserver-policy"]["+.mypikpak.com"]);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

@@ -23,7 +23,10 @@ const main = (config, profileName) => {
     // 百度
     "baidu.com", "bdstatic.com"
   ];
-  let customProxyList = [];
+  let customProxyList = [
+    // PikPak：API/账号域名走代理（有地区限制，且被 geosite:cn 误判直连）；下载 CDN 在规则区单独直连
+    "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me"
+  ];
   // 广告白名单：被广告规则误伤导致视频卡住/功能异常的域名填这里，直连放行且优先于广告规则
   let adWhitelist = [
     // "example-ads.com",
@@ -598,6 +601,8 @@ const main = (config, profileName) => {
     ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     "RULE-SET,ADS,🎬 视频广告",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
+    // PikPak 下载 CDN 直连跑满带宽（不封大陆 IP），须排在自定义代理之前
+    "DOMAIN-REGEX,^dl-[a-z0-9-]+\\.mypikpak\\.(com|net)$,DIRECT",
     ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),
     // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
     // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
