@@ -68,6 +68,7 @@ LAST_SERVER_IP4=""
 LAST_SERVER_IP6=""
 LINK_IP_MODE="4"
 OUTBOUND_MODE="${OUTBOUND_MODE:-both}"
+case "$OUTBOUND_MODE" in v4|v6|both) ;; *) OUTBOUND_MODE="both" ;; esac
 
 # 安装过程临时变量
 LAST_HY2_PORT=""
@@ -111,10 +112,10 @@ if [ ! -t 1 ]; then
     RED=''; GREEN=''; YELLOW=''; BLUE=''; MAGENTA=''; CYAN=''; BOLD=''; NC='';
 fi
 
-info()    { echo -e "${BLUE}[INFO]${NC} $1"; }
-warn()    { echo -e "${YELLOW}[WARN]${NC} $1"; }
-error()   { echo -e "${RED}[ERROR]${NC} $1"; }
-success() { echo -e "${GREEN}[OK]${NC} $1"; }
+info()    { printf '%b[INFO]%b %s\n' "$BLUE" "$NC" "$1"; }
+warn()    { printf '%b[WARN]%b %s\n' "$YELLOW" "$NC" "$1"; }
+error()   { printf '%b[ERROR]%b %s\n' "$RED" "$NC" "$1"; }
+success() { printf '%b[OK]%b %s\n' "$GREEN" "$NC" "$1"; }
 
 print_header() {
     echo -e "${MAGENTA}${BOLD}================================================${NC}"
@@ -300,30 +301,42 @@ url_encode() {
 }
 
 url_decode() {
-    # 只还原合法 %XX；畸形 % 原样保留；控制字符拒绝还原；不做 + -> 空格替换
-    local LC_ALL=C s="$1" out="" hex dec
-    while [[ "$s" =~ ^([^%]*)%([0-9A-Fa-f]{2})(.*)$ ]]; do
-        hex="${BASH_REMATCH[2]}"; dec=$((16#$hex))
-        if (( dec < 32 || dec == 127 )); then
-            out+="${BASH_REMATCH[1]}%${hex}"
+    # 只还原合法 %XX；畸形 % 原样保留且不阻断后续解码；控制字符拒绝还原；不做 + -> 空格替换
+    local LC_ALL=C s="$1" out="" i c hex dec
+    for ((i=0; i<${#s}; i++)); do
+        c="${s:i:1}"
+        if [ "$c" == "%" ] && (( i + 2 < ${#s} )) && [[ "${s:i+1:2}" =~ ^[0-9A-Fa-f]{2}$ ]]; then
+            hex="${s:i+1:2}"; dec=$((16#$hex))
+            if (( dec < 32 || dec == 127 )); then
+                out+="%${hex}"
+            else
+                out+=$(printf "\\x${hex}")
+            fi
+            i=$((i+2))
         else
-            out+="${BASH_REMATCH[1]}$(printf "\\x${hex}")"
+            out+="$c"
         fi
-        s="${BASH_REMATCH[3]}"
     done
-    printf '%s%s' "$out" "$s"
+    printf '%s' "$out"
 }
 
 # 从分享链接 query 串取参数（自动 url_decode）；不存在返回 1
 _link_param() {
     local q="$1" k="$2" kv
     [ -n "$q" ] || return 1
-    local IFS='&'
-    for kv in $q; do
-        if [ "${kv%%=*}" == "$k" ]; then
-            url_decode "${kv#*=}"
-            return 0
-        fi
+    while [ -n "$q" ]; do
+        case "$q" in
+            *"&"*) kv="${q%%&*}"; q="${q#*&}" ;;
+            *) kv="$q"; q="" ;;
+        esac
+        case "$kv" in
+            *=*)
+                if [ "${kv%%=*}" == "$k" ]; then
+                    url_decode "${kv#*=}"
+                    return 0
+                fi
+                ;;
+        esac
     done
     return 1
 }
@@ -354,11 +367,12 @@ is_port_in_use() {
 
 # 配置文件中同端口同传输层（tcp/udp）的既有节点 tag；无冲突输出空
 _port_conflict_tag() {
-    local port="$1" proto="$2"
+    local port="$1" proto="$2" own_tag="${3:-}"
     [ -f "$XRAY_CONFIG_FILE" ] || { echo ""; return 0; }
-    jq -r --argjson p "$((10#$port))" --arg proto "$proto" '
+    jq -r --argjson p "$((10#$port))" --arg proto "$proto" --arg own "$own_tag" '
         [ .inbounds[]?
           | select((.port // 0) == $p)
+          | select((.tag // "") != $own)
           | select(
               if $proto == "both" then true
               elif $proto == "udp" then
@@ -385,11 +399,9 @@ prompt_port() {
         in="${in:-$def}"
         if ! is_valid_port "$in"; then warn "端口必须是 1-65535 的整数（无前导零）。"; continue; fi
         v=$((10#$in))
-        conflict=$(_port_conflict_tag "$v" "$proto")
-        if [ -n "$conflict" ] && [ "$conflict" == "${own_prefix}-${v}" ]; then
-            # 将被本次安装覆盖的同协议节点：放行（重启后生效）
-            printf -v "$__var" '%s' "$v"; return 0
-        fi
+        # 同协议同端口重装覆盖的自身节点不算冲突；其余同层节点仍拦截
+        local _own_tag=""; [ -n "$own_prefix" ] && _own_tag="${own_prefix}-${v}"
+        conflict=$(_port_conflict_tag "$v" "$proto" "$_own_tag")
         if [ -n "$conflict" ]; then warn "配置中已有节点 (${conflict}) 使用端口 ${v} 的同传输层，请换一个。"; continue; fi
         if is_port_in_use "$v" "$proto"; then warn "端口 ${v} (${proto}) 已被其他进程占用，请换一个。"; continue; fi
         printf -v "$__var" '%s' "$v"; return 0
@@ -414,7 +426,7 @@ prompt_secret() {
     local label="$1" __var="$2" len="${3:-16}" def in
     def=$(openssl rand -hex $(( (len + 1) / 2 )))
     def="${def:0:len}"
-    read -rp "${label} [默认随机 ${len} 位]: " in || return 1
+    read -rsp "${label} [默认随机 ${len} 位]: " in || return 1; echo
     in="${in:-$def}"
     if [ -z "$in" ] || ! is_safe_secret "$in"; then
         error "密码不能为空，且不能包含引号/反斜杠/竖线/井号/空白字符。"
@@ -428,7 +440,7 @@ prompt_secret() {
 # ============================================================================
 hex2bin() {
     local h="$1" out="" i
-    (( ${#h} % 2 == 0 )) || return 1
+    [[ "$h" =~ ^([0-9A-Fa-f]{2})*$ ]] || return 1
     for ((i=0; i<${#h}; i+=2)); do out+="\\x${h:i:2}"; done
     printf '%b' "$out"
 }
@@ -473,10 +485,12 @@ install_script_shortcut() {
     local pdir="/usr/local/lib/xray-manager"
     local protected="${pdir}/xray-manager.sh"
     mkdir -p "$pdir"; chmod 755 "$pdir"
+    [ -L "$protected" ] && rm -f "$protected"
     if [ "$src" != "$protected" ]; then cp -f "$src" "$protected"; fi
     chown root:root "$pdir" "$protected" 2>/dev/null || true
     chmod 755 "$protected"
     info "安装快捷命令 xr，指向受保护副本: ${protected}"
+    [ -L "$shortcut" ] && rm -f "$shortcut"
     if command -v sudo &>/dev/null; then
         printf '#!/bin/bash\nexec sudo bash "%s" "$@"\n' "$protected" > "$shortcut"
     else
@@ -657,7 +671,7 @@ save_persistent_info() {
                 echo "NODE_XHTTP_REALITY_${p}_DOWN_PUBKEY=\"${NODE_XHTTP_REALITY_DOWN_PUBKEY[$p]:-}\""
                 echo "NODE_XHTTP_REALITY_${p}_DOWN_SHORT_ID=\"${NODE_XHTTP_REALITY_DOWN_SHORT_ID[$p]:-}\""
             done
-            true
+            echo "# end"
         } > "$_ptmp"
     ) || { rm -f "$_ptmp" 2>/dev/null || true; return 1; }
     chmod 600 "$_ptmp" 2>/dev/null || true
@@ -808,7 +822,7 @@ check_xray_version() {
     return 0
 }
 
-generate_random_password() { openssl rand -hex 8; }
+generate_random_password() { openssl rand -hex 16; }
 
 # ============================================================================
 # IP 检测（本地优先，无外部服务依赖兜底）
@@ -992,18 +1006,28 @@ SANEOF
     umask "$_old_umask"
 }
 
+# 现有证书可复用条件：CN 匹配、含 SAN、未过期、且与私钥配对
+_cert_reusable() {
+    local cert="$1" key="$2" cn="$3" ecn cpub kpub
+    [ -f "$cert" ] && [ -f "$key" ] || return 1
+    ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' | sed 's/[[:space:]]*$//' || true)
+    [ "$ecn" == "$cn" ] || return 1
+    openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 || return 1
+    openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name" || return 1
+    cpub=$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null) || return 1
+    kpub=$(openssl pkey -in "$key" -pubout 2>/dev/null) || return 1
+    [ -n "$cpub" ] && [ "$cpub" == "$kpub" ]
+}
+
 generate_hy2_cert() {
     local port="$1" cn="$2"
     local dir="${HY2_CERT_ROOT}/${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
-    if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' | sed 's/[[:space:]]*$//' || true)
-        if [ "$ecn" == "$cn" ]; then
-            if openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name"; then
-                info "复用 Hy2 端口 ${port} 现有证书 (CN=${cn})。"; return 0
-            fi
-        fi
-        info "Hy2 端口 ${port} 证书 CN 变化或缺少 SAN，重新生成（仅影响本端口）。"
+    if _cert_reusable "$cert" "$key" "$cn"; then
+        info "复用 Hy2 端口 ${port} 现有证书 (CN=${cn})。"; return 0
+    fi
+    if [ -f "$cert" ] || [ -f "$key" ]; then
+        info "Hy2 端口 ${port} 证书 CN 变化/缺少 SAN/已过期/与私钥不配对，重新生成（仅影响本端口）。"
     fi
     info "为 Hysteria2 端口 ${port} 生成自签证书 (CN=${cn})..."
     _make_self_signed "$cn" "$cert" "$key" 3650 || { error "Hysteria2 证书生成失败。"; return 1; }
@@ -1014,14 +1038,11 @@ generate_vless_tls_cert() {
     local port="$1" cn="$2"
     local dir="${VLESS_TLS_CERT_ROOT}/${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
-    if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' | sed 's/[[:space:]]*$//' || true)
-        if [ "$ecn" == "$cn" ]; then
-            if openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name"; then
-                info "VLESS+TLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0
-            fi
-        fi
-        info "VLESS+TLS 端口 ${port} 证书 CN 变化或缺少 SAN，重新生成。"
+    if _cert_reusable "$cert" "$key" "$cn"; then
+        info "VLESS+TLS 端口 ${port} 现有证书 (CN=${cn})。"; return 0
+    fi
+    if [ -f "$cert" ] || [ -f "$key" ]; then
+        info "VLESS+TLS 端口 ${port} 证书 CN 变化/缺少 SAN/已过期/与私钥不配对，重新生成。"
     fi
     info "为 VLESS+TLS 端口 ${port} 生成自签证书 (CN=${cn})..."
     _make_self_signed "$cn" "$cert" "$key" 3650 || { error "VLESS+TLS 证书生成失败。"; return 1; }
@@ -1032,14 +1053,11 @@ generate_xhttp_cert() {
     local port="$1" cn="$2"
     local dir="${VLESS_TLS_CERT_ROOT}/xhttp-${port}"
     local cert="${dir}/cert.pem" key="${dir}/private.key"
-    if [ -f "$cert" ] && [ -f "$key" ]; then
-        local ecn; ecn=$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed -n 's/.*CN[[:space:]]*=[[:space:]]*\([^,]*\).*/\1/p' | sed 's/[[:space:]]*$//' || true)
-        if [ "$ecn" == "$cn" ]; then
-            if openssl x509 -in "$cert" -noout -text 2>/dev/null | grep -q "Subject Alternative Name"; then
-                info "XHTTP 端口 ${port} 现有证书 (CN=${cn})。"; return 0
-            fi
-        fi
-        info "XHTTP 端口 ${port} 证书 CN 变化或缺少 SAN，重新生成。"
+    if _cert_reusable "$cert" "$key" "$cn"; then
+        info "XHTTP 端口 ${port} 现有证书 (CN=${cn})。"; return 0
+    fi
+    if [ -f "$cert" ] || [ -f "$key" ]; then
+        info "XHTTP 端口 ${port} 证书 CN 变化/缺少 SAN/已过期/与私钥不配对，重新生成。"
     fi
     info "为 XHTTP 端口 ${port} 生成自签证书 (CN=${cn})..."
     _make_self_signed "$cn" "$cert" "$key" 3650 || { error "XHTTP 证书生成失败。"; return 1; }
@@ -1072,7 +1090,7 @@ CFG_INBOUNDS="[]"
 cfg_load_inbounds() {
     CFG_INBOUNDS="[]"
     if [ -f "$XRAY_CONFIG_FILE" ]; then
-        if ! CFG_INBOUNDS=$(jq '.inbounds // []' "$XRAY_CONFIG_FILE" 2>/dev/null); then
+        if ! CFG_INBOUNDS=$(jq -e 'if type != "object" then error("config not object") elif (.inbounds // []) | type != "array" then error("inbounds not array") else (.inbounds // []) end' "$XRAY_CONFIG_FILE" 2>/dev/null); then
             error "现有配置文件 ${XRAY_CONFIG_FILE} 损坏（JSON 解析失败）。"
             error "为防止丢失其他节点，已中止。请先修复或从备份恢复配置。"
             return 1
@@ -1095,12 +1113,14 @@ add_hy2_inbound() {
     local up="" down=""
     if [[ "$HY2_UP_MBPS" =~ ^[1-9][0-9]*$ ]] && [[ "$HY2_DOWN_MBPS" =~ ^[1-9][0-9]*$ ]]; then
         up="$HY2_UP_MBPS"; down="$HY2_DOWN_MBPS"
+    elif [ -n "$HY2_UP_MBPS" ] || [ -n "$HY2_DOWN_MBPS" ]; then
+        warn "HY2_UP_MBPS/HY2_DOWN_MBPS 需同时为正整数，已忽略带宽限制（使用 BBR 自适应）。"
     fi
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg pass "$pass" --arg masq "https://${cn}" \
         --arg cert "$cert" --arg key "$key" --arg sni "$cn" --arg tag "hy2-in-${port}" \
         --arg obfs "$obfs" --arg up "$up" --arg down "$down" '
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "hysteria",
+            tag: $tag, listen: "::", port: $port, protocol: "hysteria",
             settings: { version: 2, clients: [ { auth: $pass } ] },
             streamSettings: {
                 network: "hysteria", security: "tls",
@@ -1128,7 +1148,7 @@ add_reality_inbound() {
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg uuid "$uuid" --arg sni "$sni" \
         --arg priv "$priv" --arg sid "$sid" --arg tag "vless-in-${port}" '
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "vless",
+            tag: $tag, listen: "::", port: $port, protocol: "vless",
             settings: { clients: [ { id: $uuid, flow: "xtls-rprx-vision" } ], decryption: "none" },
             streamSettings: {
                 network: "tcp", security: "reality",
@@ -1149,7 +1169,7 @@ add_vless_tls_inbound() {
         --arg cert "$cert" --arg key "$key" --arg tag "vless-tls-in-${port}" \
         --arg tp "$tp" --arg path "$path" --arg svc "$svc" '
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "vless",
+            tag: $tag, listen: "::", port: $port, protocol: "vless",
             settings: { clients: [ { id: $uuid } ], decryption: "none" },
             streamSettings: ({
                 network: (if $tp == "grpc" then "grpc" elif $tp == "httpupgrade" then "httpupgrade" else "ws" end),
@@ -1171,7 +1191,7 @@ add_socks5_inbound() {
     cfg_remove_tag "socks-in-${port}" || return 1
     CFG_INBOUNDS=$(jq --argjson port "$port" --arg u "$user" --arg p "$pass" --arg tag "socks-in-${port}" '
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "socks",
+            tag: $tag, listen: "::", port: $port, protocol: "socks",
             settings: { auth: "password", accounts: [ { user: $u, pass: $p } ], udp: true },
             sniffing: { enabled: true, destOverride: ["http", "tls"] }
         }]' <<< "$CFG_INBOUNDS") || return 1
@@ -1198,7 +1218,7 @@ add_xhttp_tls_inbound() {
         def xmux_cfg: { maxConcurrency: 32, cMaxReuseTimes: 0, hMaxRequestTimes: 900,
                         hMaxReusableSecs: 3000, hKeepAlivePeriod: 30 };
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "vless",
+            tag: $tag, listen: "::", port: $port, protocol: "vless",
             settings: { clients: [ { id: $uuid } ], decryption: "none" },
             streamSettings: {
                 network: "xhttp", security: "tls",
@@ -1238,7 +1258,7 @@ add_xhttp_reality_inbound() {
         def xmux_cfg: { maxConcurrency: 32, cMaxReuseTimes: 0, hMaxRequestTimes: 900,
                         hMaxReusableSecs: 3000, hKeepAlivePeriod: 30 };
         . + [{
-            tag: $tag, listen: "0.0.0.0", port: $port, protocol: "vless",
+            tag: $tag, listen: "::", port: $port, protocol: "vless",
             settings: { clients: [ { id: $uuid } ], decryption: "none" },
             streamSettings: {
                 network: "xhttp", security: "reality",
@@ -1282,7 +1302,7 @@ _cfg_commit_checked() {
         return 1
     fi
     if [ -f "$XRAY_CONFIG_FILE" ]; then
-        cp -f "$XRAY_CONFIG_FILE" "${XRAY_CONFIG_FILE}.bak.$(date +%s)" 2>/dev/null || true
+        cp -f "$XRAY_CONFIG_FILE" "${XRAY_CONFIG_FILE}.bak.$(date +%s).$$" 2>/dev/null || true
     fi
     mv -f "$tmp" "$XRAY_CONFIG_FILE"; chmod 600 "$XRAY_CONFIG_FILE"
     return 0
@@ -1443,7 +1463,11 @@ EOF
 start_xray_service() {
     info "正在启动 Xray 服务..."
     svc_restart || true
-    sleep 2
+    local _try
+    for _try in 1 2 3 4 5 6 7 8 9 10; do
+        svc_is_active && break
+        sleep 1
+    done
     if svc_is_active; then
         success "Xray 服务启动成功。"
     else
@@ -1858,7 +1882,7 @@ install_xhttp_reality() {
 
 install_node_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 安装节点${NC}"
         echo "================================================"
@@ -2267,6 +2291,20 @@ modify_node_config() {
     local new_port=""
     prompt_port "请输入新的监听端口（回车保持不变: ${old_port}）" "$old_port" new_port "$proto_layer" "$tag_prefix" || return 0
     if [ "$new_port" == "$old_port" ]; then info "端口未变，无需修改。"; return 0; fi
+    # prompt_port 对同协议端口放行是为"同端口重装覆盖"；改端口时迁到已有同协议节点会静默删除它，必须拦截
+    local _target_exists=false
+    case "$target_proto" in
+        hy2) [ -n "${NODE_HY2_PASSWORD[$new_port]+x}" ] && _target_exists=true ;;
+        reality) [ -n "${NODE_REALITY_UUID[$new_port]+x}" ] && _target_exists=true ;;
+        vless-tls) [ -n "${NODE_VLESS_TLS_UUID[$new_port]+x}" ] && _target_exists=true ;;
+        socks5) [ -n "${NODE_SOCKS5_USER[$new_port]+x}" ] && _target_exists=true ;;
+        xhttp-tls) [ -n "${NODE_XHTTP_TLS_UUID[$new_port]+x}" ] && _target_exists=true ;;
+        xhttp-reality) [ -n "${NODE_XHTTP_REALITY_UUID[$new_port]+x}" ] && _target_exists=true ;;
+    esac
+    if [ "$_target_exists" == "true" ]; then
+        error "端口 ${new_port} 已有 ${target_proto} 节点，改端口不能覆盖它。请先删除该节点或换一个端口。"
+        return 1
+    fi
 
     # Reality 私钥：内存优先，缺失时从现有配置兜底（原版传空串导致校验必败）
     local priv=""
@@ -2498,7 +2536,7 @@ modify_node_config() {
 
 node_manage_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 节点管理（删除 / 修改 / XHTTP下行 / Hy2跳跃）${NC}"
         echo "================================================"
@@ -2593,7 +2631,14 @@ is_valid_relay_host() {
     return 1
 }
 
-relay_gen_tag() { echo "$1-$(openssl rand -hex 4)"; }
+relay_gen_tag() {
+    local _t
+    while true; do
+        _t="$1-$(openssl rand -hex 4)"
+        [ -z "${RELAY_JSON[$_t]+x}" ] && break
+    done
+    echo "$_t"
+}
 
 relay_parse_server_port() {
     local input="$1"
@@ -2645,7 +2690,7 @@ save_relays_to_file() {
             done
             local r
             for r in "${DOMAIN_ROUTES[@]}"; do echo "ROUTE|${r}"; done
-            true
+            echo "# end"
         } > "$tmp"
     ) || { rm -f "$tmp" 2>/dev/null || true; return 1; }
     if [ -s "$tmp" ]; then
@@ -2697,6 +2742,21 @@ load_relays_from_file() {
                 DOMAIN_ROUTES+=("$a|$b|$c|$d") ;;
         esac
     done < "$RELAY_FILE"
+    # 清理指向不存在中转的绑定/分流规则，否则下次重建路由会生成指向不存在出站的规则，内核校验必败
+    local _p _rt
+    for _p in "${!NODE_HY2_RELAY[@]}"; do _rt="${NODE_HY2_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_HY2_RELAY[$_p]"; done
+    for _p in "${!NODE_REALITY_RELAY[@]}"; do _rt="${NODE_REALITY_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_REALITY_RELAY[$_p]"; done
+    for _p in "${!NODE_VLESS_TLS_RELAY[@]}"; do _rt="${NODE_VLESS_TLS_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_VLESS_TLS_RELAY[$_p]"; done
+    for _p in "${!NODE_SOCKS5_RELAY[@]}"; do _rt="${NODE_SOCKS5_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_SOCKS5_RELAY[$_p]"; done
+    for _p in "${!NODE_XHTTP_TLS_RELAY[@]}"; do _rt="${NODE_XHTTP_TLS_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_XHTTP_TLS_RELAY[$_p]"; done
+    for _p in "${!NODE_XHTTP_REALITY_RELAY[@]}"; do _rt="${NODE_XHTTP_REALITY_RELAY[$_p]}"; [ -n "${RELAY_JSON[$_rt]+x}" ] || unset "NODE_XHTTP_REALITY_RELAY[$_p]"; done
+    local -a _kept_routes=()
+    local _r
+    for _r in "${DOMAIN_ROUTES[@]}"; do
+        _rt="${_r##*|}"
+        [ -n "${RELAY_JSON[$_rt]+x}" ] && _kept_routes+=("$_r")
+    done
+    DOMAIN_ROUTES=("${_kept_routes[@]}")
     return 0
 }
 
@@ -2895,13 +2955,13 @@ apply_outbound_mode() {
     else
         error "服务重启失败"; return 1
     fi
-    save_persistent_info || true
+    save_persistent_info || warn "出站模式已应用到配置，但持久化保存失败；下次重建配置时可能被旧模式覆盖，请检查磁盘/权限。"
 }
 
 io_mode_menu() {
     info "刷新服务器 IP 检测..."; get_server_ips || true
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 出站 IP 模式${NC}"
         echo "================================================"
@@ -2982,6 +3042,23 @@ reload_nodes_from_config() {
                 unset "NODE_XHTTP_REALITY_UUID[$_p]" "NODE_XHTTP_REALITY_PATH[$_p]" "NODE_XHTTP_REALITY_SNI[$_p]" "NODE_XHTTP_REALITY_PUBKEY[$_p]" "NODE_XHTTP_REALITY_SHORT_ID[$_p]" "NODE_XHTTP_REALITY_FP[$_p]" "NODE_XHTTP_REALITY_PRIVKEY[$_p]" "NODE_XHTTP_REALITY_DOWN_ADDR[$_p]" "NODE_XHTTP_REALITY_DOWN_PORT[$_p]" "NODE_XHTTP_REALITY_DOWN_SNI[$_p]" "NODE_XHTTP_REALITY_DOWN_PUBKEY[$_p]" "NODE_XHTTP_REALITY_DOWN_SHORT_ID[$_p]" "NODE_XHTTP_REALITY_RELAY[$_p]"
             fi
         done
+    fi
+    # 配置里有、但持久化信息里没有的脚本节点无法还原凭据展示，必须明确提示而非假装已加载
+    if [ -f "$XRAY_CONFIG_FILE" ]; then
+        local _ct _cp _known
+        while IFS= read -r _ct; do
+            _known=true
+            case "$_ct" in
+                hy2-in-*) _cp="${_ct#hy2-in-}"; [ -n "${NODE_HY2_PASSWORD[$_cp]+x}" ] || _known=false ;;
+                vless-in-*) _cp="${_ct#vless-in-}"; [ -n "${NODE_REALITY_UUID[$_cp]+x}" ] || _known=false ;;
+                vless-tls-in-*) _cp="${_ct#vless-tls-in-}"; [ -n "${NODE_VLESS_TLS_UUID[$_cp]+x}" ] || _known=false ;;
+                socks-in-*) _cp="${_ct#socks-in-}"; [ -n "${NODE_SOCKS5_USER[$_cp]+x}" ] || _known=false ;;
+                xhttp-tls-in-*) _cp="${_ct#xhttp-tls-in-}"; [ -n "${NODE_XHTTP_TLS_UUID[$_cp]+x}" ] || _known=false ;;
+                xhttp-reality-in-*) _cp="${_ct#xhttp-reality-in-}"; [ -n "${NODE_XHTTP_REALITY_UUID[$_cp]+x}" ] || _known=false ;;
+                *) continue ;;
+            esac
+            [ "$_known" == "true" ] || warn "配置中存在节点 ${_ct}，但持久化信息中无其凭据，菜单中不会展示；请勿直接删除持久化文件。"
+        done < <(jq -r '.inbounds[]?.tag // empty' "$XRAY_CONFIG_FILE" 2>/dev/null || true)
     fi
     save_persistent_info >/dev/null 2>&1 || true
     success "已从配置文件重新加载节点信息。"
@@ -3098,7 +3175,7 @@ manage_xray() {
         edit_config)
             if [ ! -f "$XRAY_CONFIG_FILE" ]; then error "配置文件不存在"; return 0; fi
             local bak
-            bak="${XRAY_CONFIG_FILE}.edit.bak.$(date +%s)"
+            bak="${XRAY_CONFIG_FILE}.edit.bak.$(date +%s).$$"
             if ! (umask 077; cp -f "$XRAY_CONFIG_FILE" "$bak"); then
                 error "创建配置备份失败: ${bak}"; return 0
             fi
@@ -3139,7 +3216,7 @@ manage_xray() {
 
 service_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 服务控制${NC}"
         echo "================================================"
@@ -3161,7 +3238,7 @@ service_menu() {
 
 network_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 网络设置${NC}"
         echo "================================================"
@@ -3183,7 +3260,7 @@ network_menu() {
 
 maintenance_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 系统维护${NC}"
         echo "================================================"
@@ -3237,7 +3314,7 @@ _cleanup_backups() {
 
 uninstall_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 卸载${NC}"
         echo "================================================"
@@ -3260,8 +3337,12 @@ _uninstall_xray() {
     svc_stop &>/dev/null || true
     svc_disable &>/dev/null || true
     local keep_cert=false yn
-    read -rp "保留证书文件？(y/N): " yn || yn="n"
-    [[ "$yn" =~ ^[Yy]$ ]] && keep_cert=true
+    if [ "${1:-}" == "force" ]; then
+        keep_cert=false
+    else
+        read -rp "保留证书文件？(y/N): " yn || yn="n"
+        [[ "$yn" =~ ^[Yy]$ ]] && keep_cert=true
+    fi
     # 仅删除本脚本安装的内核
     if [ -f "$XRAY_BIN_MARKER" ]; then
         rm -f "$XRAY_INSTALL_PATH_EXPECTED" 2>/dev/null || true
@@ -3276,6 +3357,24 @@ _uninstall_xray() {
     rm -f "$PERSISTENT_INFO_FILE" "$RELAY_FILE" 2>/dev/null || true
     rm -rf /usr/local/lib/xray-manager 2>/dev/null || true
     rm -f /usr/local/bin/xr 2>/dev/null || true
+    # 同步清空内存状态，避免卸载后菜单仍显示/展示已删除节点
+    NODE_HY2_PASSWORD=(); NODE_HY2_OBFS=(); NODE_HY2_SNI=()
+    NODE_HY2_UDPHOP_MODE=(); NODE_HY2_UDPHOP_INTERVAL=(); NODE_HY2_UDPHOP_REMOTE=()
+    NODE_REALITY_UUID=(); NODE_REALITY_PUBLIC_KEY=(); NODE_REALITY_SNI=()
+    NODE_REALITY_SHORT_ID=(); NODE_REALITY_FP=(); NODE_REALITY_PRIVKEY=()
+    NODE_VLESS_TLS_UUID=(); NODE_VLESS_TLS_TYPE=(); NODE_VLESS_TLS_SNI=()
+    NODE_VLESS_TLS_PATH=(); NODE_VLESS_TLS_SVC=(); NODE_VLESS_TLS_CDN=()
+    NODE_SOCKS5_USER=(); NODE_SOCKS5_PASS=()
+    NODE_XHTTP_TLS_UUID=(); NODE_XHTTP_TLS_PATH=(); NODE_XHTTP_TLS_SNI=()
+    NODE_XHTTP_TLS_DOWN_ADDR=(); NODE_XHTTP_TLS_DOWN_PORT=(); NODE_XHTTP_TLS_DOWN_SNI=()
+    NODE_XHTTP_REALITY_UUID=(); NODE_XHTTP_REALITY_PATH=(); NODE_XHTTP_REALITY_SNI=()
+    NODE_XHTTP_REALITY_PUBKEY=(); NODE_XHTTP_REALITY_SHORT_ID=(); NODE_XHTTP_REALITY_FP=()
+    NODE_XHTTP_REALITY_PRIVKEY=()
+    NODE_XHTTP_REALITY_DOWN_ADDR=(); NODE_XHTTP_REALITY_DOWN_PORT=(); NODE_XHTTP_REALITY_DOWN_SNI=()
+    NODE_XHTTP_REALITY_DOWN_PUBKEY=(); NODE_XHTTP_REALITY_DOWN_SHORT_ID=()
+    NODE_HY2_RELAY=(); NODE_REALITY_RELAY=(); NODE_VLESS_TLS_RELAY=()
+    NODE_SOCKS5_RELAY=(); NODE_XHTTP_TLS_RELAY=(); NODE_XHTTP_REALITY_RELAY=()
+    RELAY_JSON=(); RELAY_DESC=(); DOMAIN_ROUTES=()
     success "Xray 已卸载。"
 }
 
@@ -3283,7 +3382,7 @@ _uninstall_all() {
     info "一键完全卸载 Xray（删除全部配置/证书/数据）"
     local yn; read -rp "确认执行？此操作不可逆 (yes/NO): " yn || return
     [ "$yn" == "yes" ] || { info "已取消。"; return; }
-    _uninstall_xray
+    _uninstall_xray force
     rm -rf "${XRAY_CONFIG_DIR:?}" 2>/dev/null || true
     success "已完全卸载。"
 }
@@ -3294,7 +3393,7 @@ _uninstall_all() {
 relay_menu() {
     load_relays_from_file
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 中转管理（按端口绑定落地）${NC}"
         echo "================================================"
@@ -3426,7 +3525,7 @@ _relay_delete_ui() {
 # ============================================================================
 node_info_menu() {
     while true; do
-        clear
+        clear || true
         echo "================================================"
         echo -e "${CYAN}${BOLD} 节点信息与导入链接${NC}"
         echo "================================================"
@@ -3448,7 +3547,7 @@ node_info_menu() {
 # 主菜单
 # ============================================================================
 show_menu() {
-    clear; print_header
+    clear || true; print_header
     local ver="未安装"
     if [ -n "$XRAY_CMD" ] && [ -x "$XRAY_CMD" ]; then
         ver=$("$XRAY_CMD" version 2>/dev/null | head -1 | awk '{print $2}' || echo "未知")
@@ -3492,6 +3591,14 @@ show_menu() {
 # 入口
 # ============================================================================
 main_entry() {
+    case "${1:-}" in
+        -h|--help)
+            echo "用法: bash $0 [--help]"
+            echo "交互式 Xray 多协议管理脚本（需 root，支持 systemd/OpenRC）。无参数进入菜单。"
+            return 0 ;;
+        "") ;;
+        *) error "未知参数: $1（仅支持 --help）"; return 2 ;;
+    esac
     check_root
     detect_system
     check_dependencies

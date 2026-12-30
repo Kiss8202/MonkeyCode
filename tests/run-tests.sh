@@ -1,0 +1,222 @@
+#!/bin/bash
+# x-install.sh 回归测试：抽取函数层测试，不运行安装器主菜单，
+# 不改系统路径/服务/防火墙。所有文件写入临时目录，危险命令用 mock。
+# 用法: bash tests/run-tests.sh
+set -u
+cd "$(dirname "$0")/.." || exit 1
+SCRIPT="$PWD/x-install.sh"
+TMP=$(mktemp -d) || exit 1
+trap 'rm -rf "$TMP"' EXIT
+PASS=0; FAIL=0
+ok()   { PASS=$((PASS+1)); echo "ok - $1"; }
+bad()  { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
+check() { # check <name> <expected> <actual>
+    if [ "$2" == "$3" ]; then ok "$1"; else bad "$1 (expected [$2] got [$3])"; fi
+}
+check_true()  { if eval "$2"; then ok "$1"; else bad "$1"; fi; }
+check_false() { if eval "$2"; then bad "$1"; else ok "$1"; fi; }
+
+# --- 静态检查 ---
+bash -n "$SCRIPT" && ok "bash -n 语法" || bad "bash -n 语法"
+check_true "--help 退出码 0" "bash '$SCRIPT' --help >/dev/null 2>&1"
+check_false "未知参数退出码非 0" "bash '$SCRIPT' --bogus >/dev/null 2>&1"
+check_true "无裸 clear (TERM=dumb 不杀脚本)" "! grep -Eq '^[[:space:]]*clear[[:space:]]*$' '$SCRIPT'"
+check_true "inbound 双栈监听 ::" "[ \$(grep -c 'listen: \"::\"' '$SCRIPT') -eq 6 ]"
+
+# --- 载入函数层（去掉入口调用）---
+sed '/^main_entry "\$@"$/d; /^exit 0$/d' "$SCRIPT" > "$TMP/lib.sh"
+OUTBOUND_MODE="bogus"
+# shellcheck disable=SC1091
+source "$TMP/lib.sh"
+set +e  # lib.sh 顶部 set -e 会带入；测试层自行管理断言
+check "OUTBOUND_MODE 非法值归一化" "both" "$OUTBOUND_MODE"
+
+# 路径全部指向临时目录
+XRAY_CONFIG_DIR="$TMP/xray"; mkdir -p "$XRAY_CONFIG_DIR"
+XRAY_CONFIG_FILE="$XRAY_CONFIG_DIR/config.json"
+PERSISTENT_INFO_FILE="$XRAY_CONFIG_DIR/.last_xray_script_info"
+RELAY_FILE="$XRAY_CONFIG_DIR/relays.conf"
+CERT_ROOT="$TMP/certs"; HY2_CERT_ROOT="$CERT_ROOT/hy2"
+VLESS_TLS_CERT_ROOT="$CERT_ROOT/vless-tls"; LEGACY_XRAY_CERT_DIR="$TMP/legacy-certs"
+
+# --- 校验器 ---
+check_true  "is_public_ipv4 公网"        "is_public_ipv4 8.8.8.8"
+check_false "is_public_ipv4 私有"        "is_public_ipv4 192.168.1.1"
+check_false "is_public_ipv4 CGNAT"       "is_public_ipv4 100.64.0.1"
+check_false "is_public_ipv4 越界"        "is_public_ipv4 999.1.1.1"
+check_true  "is_public_ipv6 公网"        "is_public_ipv6 2606:4700:4700::1111"
+check_false "is_public_ipv6 文档段"      "is_public_ipv6 2001:db8::1"
+check_false "is_public_ipv6 链路本地"    "is_public_ipv6 fe80::1"
+check_false "is_public_ipv6 回环"        "is_public_ipv6 ::1"
+check_true  "is_valid_port 443"          "is_valid_port 443"
+check_false "is_valid_port 前导零"       "is_valid_port 0443"
+check_false "is_valid_port 越界"         "is_valid_port 65536"
+check_true  "is_valid_domain"            "is_valid_domain www.example.com"
+check_false "is_valid_domain 单标签"     "is_valid_domain localhost"
+check_false "is_valid_domain 下划线"     "is_valid_domain a_b.example.com"
+check_true  "is_valid_uuid"              "is_valid_uuid 123e4567-e89b-12d3-a456-426614174000"
+check_false "is_valid_uuid 坏格式"       "is_valid_uuid not-a-uuid"
+check_true  "is_valid_ip_cidr v4"        "is_valid_ip_cidr 10.0.0.0/8"
+check_false "is_valid_ip_cidr 掩码越界"  "is_valid_ip_cidr 10.0.0.0/33"
+check_true  "is_valid_hop_interval 范围" "is_valid_hop_interval 5-10"
+check_false "is_valid_hop_interval 太小" "is_valid_hop_interval 3"
+check_true  "is_valid_port_range"        "is_valid_port_range 20000-50000"
+check_false "is_valid_port_range 逆序"   "is_valid_port_range 50000-20000"
+check_true  "is_safe_secret 正常"        "is_safe_secret 'abcDEF123!@%'"
+check_false "is_safe_secret 引号"        "is_safe_secret 'a\"b'"
+check_false "is_safe_secret 空格"        "is_safe_secret 'a b'"
+
+# --- URL 编解码 ---
+check "url_encode 空格/斜杠/UTF-8" "a%20b%2F%C3%A9" "$(url_encode 'a b/é')"
+check "url_decode 正常"            "a b/c"           "$(url_decode 'a%20b%2Fc')"
+check "url_decode 畸形%不阻断后续" "%zzAB"           "$(url_decode '%zz%41%42')"
+check "url_decode 控制字符拒绝"    "%0a%1b"          "$(url_decode '%0a%1b')"
+check "url_decode 加号不转空格"    "a+b"             "$(url_decode 'a+b')"
+check "url_decode 尾部残缺%"       "abc%4"           "$(url_decode 'abc%4')"
+
+# --- _link_param ---
+check "_link_param 取值并解码" "/a b" "$(_link_param 'type=ws&path=%2Fa%20b' path)"
+check_false "_link_param 无等号不误报" "_link_param 'security&x=1' security >/dev/null"
+check "_link_param glob 字符不展开" "*" "$(_link_param 'path=*&x=1' path)"
+check_false "_link_param 不存在返回1" "_link_param 'a=1' b >/dev/null"
+
+# --- hex2bin ---
+check "hex2bin 正常" "AB" "$(hex2bin 4142)"
+check_false "hex2bin 非法 hex 拒绝" "hex2bin zz >/dev/null 2>&1"
+check_false "hex2bin 奇数长度拒绝" "hex2bin 414 >/dev/null 2>&1"
+
+# --- 日志不解释转义序列 ---
+check "info 不解释 \\\\033" "[INFO] \\033[31mX" "$(info '\033[31mX')"
+check "info 不解释 \\\\c 截断" "[INFO] a\\cb" "$(info 'a\cb')"
+
+# --- 随机密码长度 (128-bit) ---
+check "generate_random_password 32 hex" "32" "$(generate_random_password | tr -d '\n' | wc -c)"
+
+# --- prompt_secret 静默读取仍可输入 ---
+got=""; printf 'mysecret123\n' > "$TMP/in1"
+prompt_secret "密码" got 16 < "$TMP/in1" >/dev/null
+check "prompt_secret 自定义密码" "mysecret123" "$got"
+
+# --- 端口冲突: 自身 tag 排除, 其他同层节点仍拦截 ---
+cat > "$XRAY_CONFIG_FILE" <<'JSON'
+{"inbounds":[
+ {"tag":"vless-in-443","port":443,"protocol":"vless"},
+ {"tag":"vless-tls-in-443","port":443,"protocol":"vless","streamSettings":{"network":"ws"}},
+ {"tag":"hy2-in-443","port":443,"protocol":"hysteria","streamSettings":{"network":"hysteria"}}
+]}
+JSON
+check "_port_conflict_tag 排除自身后报其他" "vless-tls-in-443" "$(_port_conflict_tag 443 tcp vless-in-443)"
+check "_port_conflict_tag udp 只看 hy2"     "hy2-in-443"       "$(_port_conflict_tag 443 udp '')"
+check "_port_conflict_tag 无冲突为空"       ""                 "$(_port_conflict_tag 8443 tcp '')"
+
+# --- cfg_load_inbounds 类型校验 ---
+echo '{"inbounds":{"tag":"x"}}' > "$XRAY_CONFIG_FILE"
+check_false "cfg_load_inbounds inbounds 非数组拒绝" "cfg_load_inbounds 2>/dev/null"
+echo '[]' > "$XRAY_CONFIG_FILE"
+check_false "cfg_load_inbounds 顶层非对象拒绝" "cfg_load_inbounds 2>/dev/null"
+echo '{"inbounds":[{"tag":"vless-in-443"}]}' > "$XRAY_CONFIG_FILE"
+check_true "cfg_load_inbounds 正常" "cfg_load_inbounds 2>/dev/null"
+
+# --- add_*_inbound 生成双栈监听 ---
+CFG_INBOUNDS="[]"
+add_socks5_inbound 52805 user1 pass1
+check "add_socks5_inbound listen ::" "::" "$(jq -r '.[0].listen' <<< "$CFG_INBOUNDS")"
+CFG_INBOUNDS="[]"
+add_reality_inbound 443 123e4567-e89b-12d3-a456-426614174000 privkey www.microsoft.com abcd1234
+check "add_reality_inbound listen ::" "::" "$(jq -r '.[0].listen' <<< "$CFG_INBOUNDS")"
+
+# --- 持久化往返 ---
+NODE_REALITY_UUID[443]="123e4567-e89b-12d3-a456-426614174000"
+NODE_REALITY_SNI[443]="www.microsoft.com"
+save_persistent_info && ok "save_persistent_info 成功" || bad "save_persistent_info 成功"
+check_true "持久化文件含 end 标记" "grep -q '^# end' '$PERSISTENT_INFO_FILE'"
+check "持久化文件权限 600" "600" "$(stat -c %a "$PERSISTENT_INFO_FILE")"
+NODE_REALITY_UUID=(); NODE_REALITY_SNI=()
+load_persistent_info >/dev/null
+check "load_persistent_info 往返 UUID" "123e4567-e89b-12d3-a456-426614174000" "${NODE_REALITY_UUID[443]:-}"
+
+# --- 中转: 悬空引用清理 + 往返 ---
+RELAY_JSON["vless-deadbeef"]='{"protocol":"vless","tag":"vless-deadbeef"}'
+RELAY_DESC["vless-deadbeef"]="test relay"
+NODE_REALITY_RELAY[443]="vless-deadbeef"
+NODE_HY2_RELAY[8443]="vless-00000000"
+DOMAIN_ROUTES=("vless-in-443|domain_suffix|example.com|vless-deadbeef"
+               "all|domain_keyword|ads|vless-11111111")
+save_relays_to_file && ok "save_relays_to_file 成功" || bad "save_relays_to_file 成功"
+# 手工追加悬空 BIND/ROUTE 模拟 relays.conf 被改坏/中转被删
+echo "BIND|hy2|8443|vless-00000000" >> "$RELAY_FILE"
+echo "ROUTE|all|domain_keyword|ads|vless-11111111" >> "$RELAY_FILE"
+load_relays_from_file
+check "load_relays 保留有效绑定" "vless-deadbeef" "${NODE_REALITY_RELAY[443]:-}"
+check "load_relays 清理悬空绑定" "" "${NODE_HY2_RELAY[8443]:-}"
+check "load_relays 清理悬空分流" "1" "${#DOMAIN_ROUTES[@]}"
+
+# --- relay_gen_tag 碰撞重试 (mock openssl 先返回已占用值) ---
+RELAY_JSON["socks-deadbeef"]='{}'
+cat > "$TMP/openssl_stub.sh" <<'EOS'
+openssl() {
+    if [ "$1" == "rand" ]; then
+        local n=0; [ -f "$TMP/counter" ] && n=$(cat "$TMP/counter")
+        n=$((n+1)); echo "$n" > "$TMP/counter"
+        if [ "$n" -eq 1 ]; then echo deadbeef; else echo cafebabe; fi
+    else command openssl "$@"; fi
+}
+EOS
+# shellcheck disable=SC1091
+source "$TMP/openssl_stub.sh"
+check "relay_gen_tag 碰撞后重试" "socks-cafebabe" "$(relay_gen_tag socks)"
+unset -f openssl
+
+# --- 证书复用: 过期证书必须重新生成 ---
+mkdir -p "$HY2_CERT_ROOT/8443"
+_make_self_signed "www.example.com" "$HY2_CERT_ROOT/8443/cert.pem" "$HY2_CERT_ROOT/8443/private.key" 0 >/dev/null 2>&1
+check_false "过期证书不可复用" "_cert_reusable '$HY2_CERT_ROOT/8443/cert.pem' '$HY2_CERT_ROOT/8443/private.key' www.example.com"
+generate_hy2_cert 8443 www.example.com >/dev/null 2>&1
+check_true "generate_hy2_cert 重生成后可复用" "_cert_reusable '$HY2_CERT_ROOT/8443/cert.pem' '$HY2_CERT_ROOT/8443/private.key' www.example.com"
+fp1=$(cert_fp_hex "$HY2_CERT_ROOT/8443/cert.pem")
+generate_hy2_cert 8443 www.example.com >/dev/null 2>&1
+check "有效证书复用不换指纹" "$fp1" "$(cert_fp_hex "$HY2_CERT_ROOT/8443/cert.pem")"
+# 私钥不配对不可复用
+openssl ecparam -genkey -name prime256v1 -out "$TMP/other.key" 2>/dev/null
+check_false "证书与私钥不配对不可复用" "_cert_reusable '$HY2_CERT_ROOT/8443/cert.pem' '$TMP/other.key' www.example.com"
+
+# --- start_xray_service 轮询等待 (mock svc) ---
+(
+    svc_restart() { return 0; }
+    sleep() { :; }
+    _cnt=0
+    svc_is_active() { _cnt=$((_cnt+1)); [ "$_cnt" -ge 3 ]; }
+    start_xray_service >/dev/null 2>&1 && echo started || echo failed
+) > "$TMP/start_out"
+check "start_xray_service 慢启动轮询成功" "started" "$(cat "$TMP/start_out")"
+
+# --- modify_node_config 不能覆盖已有同协议节点 ---
+NODE_REALITY_UUID[443]="11111111-1111-4111-8111-111111111111"
+NODE_REALITY_UUID[8443]="22222222-2222-4222-8222-222222222222"
+NODE_REALITY_SNI[443]="www.microsoft.com"; NODE_REALITY_SNI[8443]="www.microsoft.com"
+echo '{"inbounds":[{"tag":"vless-in-443","port":443,"protocol":"vless"},{"tag":"vless-in-8443","port":8443,"protocol":"vless"}]}' > "$XRAY_CONFIG_FILE"
+# 无论序号1对应哪个端口, 输入另一端口都不得删除/覆盖任一节点
+printf '1\n8443\n' > "$TMP/in2"
+modify_node_config < "$TMP/in2" >/dev/null 2>&1
+check "改端口不覆盖同协议节点(443保留)" "11111111-1111-4111-8111-111111111111" "${NODE_REALITY_UUID[443]:-}"
+check "改端口不覆盖同协议节点(8443保留)" "22222222-2222-4222-8222-222222222222" "${NODE_REALITY_UUID[8443]:-}"
+
+# --- _uninstall_all 完全卸载不保留证书 + 清内存 (mock rm/svc) ---
+(
+    svc_stop() { :; }; svc_disable() { :; }; svc_daemon_reload() { :; }
+    rm() { echo "RM $*" >> "$TMP/rm_log"; }
+    NODE_REALITY_UUID[443]="x"
+    printf 'yes\ny\n' > "$TMP/in3"
+    _uninstall_all < "$TMP/in3" >/dev/null 2>&1
+    echo "nodes=${#NODE_REALITY_UUID[@]}"
+) > "$TMP/uninst_out"
+check_true "完全卸载删除证书目录(不问保留)" "grep -q 'RM -rf $CERT_ROOT' '$TMP/rm_log'"
+check "卸载后内存节点清空" "nodes=0" "$(cat "$TMP/uninst_out")"
+
+# --- TERM=dumb 菜单不退出异常 ---
+( TERM=dumb; export TERM; XRAY_CMD=""; ( show_menu </dev/null >/dev/null 2>&1 ); echo "rc=$?" ) > "$TMP/menu_out"
+check "TERM=dumb show_menu EOF 正常退出" "rc=0" "$(cat "$TMP/menu_out")"
+
+echo "----------------------------------------"
+echo "PASS=$PASS FAIL=$FAIL"
+[ "$FAIL" -eq 0 ]
