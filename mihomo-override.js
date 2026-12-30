@@ -49,7 +49,7 @@ const main = (config, profileName) => {
     "yt3.ggpht.com",
     "yt4.ggpht.com",
   ] },
-    { name: "🎯 google 分流", domains: [
+    { name: "🎯 GoogLe 分流", domains: [
       "google.com",
       "gstatic.com",
       "googleusercontent.com",
