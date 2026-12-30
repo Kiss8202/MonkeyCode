@@ -141,7 +141,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("原生节点进AI原生层", tier2.proxies.some(n => n.includes("美国 04")));
   check("机房域名节点沉到其他层末尾", tier3.proxies[tier3.proxies.length - 1].includes("美国 02"), JSON.stringify(tier3.proxies));
   check("AI层为fallback质量序而非测速", tier1.type === "fallback" && tier3.type === "fallback");
-  check("AI层主动探测lazy:false", tier1.lazy === false);
+  check("AI层lazy探测省电", tier1.lazy === true);
   // 无家宽时: 级联只剩原生/其他, 仍按质量降级
   const cfg2 = main({ proxies: [node("日本 01", "vless", { server: "tokyo.hetzner.com" }), node("日本 02 原生")] });
   check("无家宽时不生成家宽层", !group(cfg2, "🤖 AI-家宽"));

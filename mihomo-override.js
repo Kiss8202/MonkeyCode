@@ -326,15 +326,16 @@ const main = (config, profileName) => {
   ].filter((t) => t.nodes.length);
   // 层内改 fallback 按质量序：选第一个能通过 AI 端点探测的最高质量节点，
   // 探测被拒（403 等）的自动跳过；无家宽时级联降级到下一层质量最高的可用 IP。
-  // 相比 url-test 选最快，出口 IP 更稳定，不易触发 AI 风控；lazy:false 主动探测及时降级。
+  // 相比 url-test 选最快，出口 IP 更稳定，不易触发 AI 风控。
+  // lazy:true 仅 AI 组有流量时探测，闲置不唤醒射频，手机省电；间隔 900s。
   const aiTierGroups = aiTiers.map((t) =>
     createTestGroup(t.name, "fallback", t.nodes, true, aiTestUrl,
-      { "max-failed-times": 3, interval: 300, lazy: false })
+      { "max-failed-times": 3, interval: 900, lazy: true })
   );
   const aiCascadeName = "🤖 AI 自动降级";
   const aiCascadeGroup = createTestGroup(
     aiCascadeName, "fallback", aiTiers.map((t) => t.name), true, aiTestUrl,
-    { "max-failed-times": 2, interval: 300, lazy: false }
+    { "max-failed-times": 2, interval: 900, lazy: true }
   );
   
   // ================= 6. 全局：低开销优先 =================
