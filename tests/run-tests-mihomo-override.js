@@ -178,6 +178,15 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     JSON.stringify(cfg["rule-providers"]));
 }
 {
+  // 流媒体解锁探测（省电版）
+  const cfg = main({ proxies: [node("美国 01"), node("香港 01")] });
+  const nf = group(cfg, "🎥 Netflix自动"), dp = group(cfg, "🎥 Disney自动"), stream = group(cfg, "🎥 流媒体");
+  check("Netflix探测组隐藏+lazy+900s", nf.hidden === true && nf.lazy === true && nf.interval === 900 && nf.url.includes("netflix.com"));
+  check("Disney探测组隐藏+lazy+900s", dp.hidden === true && dp.lazy === true && dp.interval === 900 && dp.url.includes("disneyplus.com"));
+  check("流媒体默认Netflix自动且保留手动选项", stream.proxies[0] === "🎥 Netflix自动" &&
+    stream.proxies.includes("👋 手动切换") && stream.proxies.includes("DIRECT"));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

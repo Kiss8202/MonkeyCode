@@ -75,7 +75,7 @@ const main = (config, profileName) => {
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
   const fixedGroupNames = [
     "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🚀 链式前置",
-    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "✈️ Telegram", "🐙 GitHub",
+    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动", "✈️ Telegram", "🐙 GitHub",
     "🤖 AI-家宽", "🤖 AI-原生", "🤖 AI-其他", "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
@@ -494,7 +494,13 @@ const main = (config, profileName) => {
     createTestGroup("🔯 故障转移", "fallback", allNormal, false),
     // 修复：默认 REJECT，广告拦截开箱即用；想放行广告可手动切 DIRECT
     createSelectGroup("🎬 视频广告", ["REJECT", "DIRECT"]),
-    createSelectGroup("🎥 流媒体", appSelectList),
+    // 流媒体解锁探测（省电版）：隐藏 url-test 组，lazy 仅看视频时探测、900s 间隔；
+    // 状态码判断为近似解锁检测（Disney 403 较准，Netflix 为可达性近似），不保证解锁
+    createTestGroup("🎥 Netflix自动", "url-test", allNormal, true,
+      "https://www.netflix.com/favicon.ico", { "max-failed-times": 3, lazy: true, tolerance: 100 }),
+    createTestGroup("🎥 Disney自动", "url-test", allNormal, true,
+      "https://www.disneyplus.com/favicon.ico", { "max-failed-times": 3, lazy: true, tolerance: 100 }),
+    createSelectGroup("🎥 流媒体", ["🎥 Netflix自动", "🎥 Disney自动", ...appSelectList]),
     createSelectGroup("✈️ Telegram", appSelectList),
     createSelectGroup("🐙 GitHub", appSelectList),
     ...aiTierGroups,
