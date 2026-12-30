@@ -49,10 +49,13 @@ const main = (config, profileName) => {
     "yt3.ggpht.com",
     "yt4.ggpht.com",
   ] },
-    { name: "🎯 自定义分流", domains: [
+    { name: "🎯 google 分流", domains: [
       "google.com",
       "gstatic.com",
       "googleusercontent.com",
+    ] },
+    { name: "🎯 PikPak 分流", domains: [
+  "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me",
     ] },
     // { name: "🎯 自定义分流 2", domains: [
       // 以后需要时加，例如：
