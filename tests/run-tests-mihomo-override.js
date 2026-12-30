@@ -173,6 +173,11 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("不拦截自用DoH上游", !cfg.rules.some(r => r.includes("dns.alidns.com") || r.includes("doh.pub")));
 }
 {
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("规则集经总出口下载", Object.values(cfg["rule-providers"]).every(p => p.proxy === "🌍 总出口"),
+    JSON.stringify(cfg["rule-providers"]));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

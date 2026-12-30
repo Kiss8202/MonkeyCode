@@ -532,7 +532,9 @@ const main = (config, profileName) => {
   const geoipBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/";
   const mrs = (base, file, behavior) => ({
     type: "http", format: "mrs", behavior,
-    url: base + file + ".mrs", path: "./ruleset/" + file + ".mrs", interval: 86400
+    url: base + file + ".mrs", path: "./ruleset/" + file + ".mrs", interval: 86400,
+    // 规则集经总出口下载，避免 jsdelivr 直连被墙/污染导致更新失败；已有缓存时下载失败不影响现有规则
+    proxy: "🌍 总出口"
   });
   config["rule-providers"] = {
     ADS: mrs(geositeBase, "category-ads-all", "domain"),
