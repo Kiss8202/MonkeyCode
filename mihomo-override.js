@@ -24,6 +24,10 @@ const main = (config, profileName) => {
     "baidu.com", "bdstatic.com"
   ];
   let customProxyList = [];
+  // 广告白名单：被广告规则误伤导致视频卡住/功能异常的域名填这里，直连放行且优先于广告规则
+  let adWhitelist = [
+    // "example-ads.com",
+  ];
   // ================= 自定义分流组配置（数组驱动，可无限扩展） =================
   // 每个条目 = 一个独立分流组：组名 + 域名列表（含全部子域名）。
   // 加新组只需添一个 { name, domains } 条目，策略组 / 分流规则 / DNS policy / 组名占位全自动生成。
@@ -92,6 +96,7 @@ const main = (config, profileName) => {
   )];
   customDirectList = sanitizeDomains(customDirectList, new Set());
   customProxyList = sanitizeDomains(customProxyList, new Set(customDirectList));
+  adWhitelist = sanitizeDomains(adWhitelist, new Set());
   {
     const seenDomains = new Set([...customDirectList, ...customProxyList]);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
@@ -581,7 +586,8 @@ const main = (config, profileName) => {
     ].map((d) => "DOMAIN," + d + ",REJECT"),
     "DOMAIN-SUFFIX,dns.mullvad.net,REJECT",
 
-    // 广告优先：排在自定义直连之前，直连域名下的广告域名也拦截（误伤时把🎬视频广告组切 DIRECT 放行）
+    // 广告白名单优先放行（防误伤卡视频），其余广告规则排在自定义直连之前
+    ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     "RULE-SET,ADS,🎬 视频广告",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     ...customProxyList.map((d) => "DOMAIN-SUFFIX," + d + ",🌍 总出口"),
