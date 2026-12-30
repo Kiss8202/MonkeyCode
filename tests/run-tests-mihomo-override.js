@@ -25,7 +25,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("美国地区组存在", !!group(cfg, "🇺🇸 美国节点"));
   check("总出口默认自动选择", group(cfg, "🌍 总出口").proxies[0] === "♻️ 自动选择");
   check("规则以MATCH结尾", cfg.rules[cfg.rules.length - 1] === "MATCH,🐟 漏网之鱼");
-  check("AI家宽层含日本家宽节点", (group(cfg, "🤖 AI-家宽") || {}).proxies?.some(n => n.includes("Tokyo")));
+  check("AI自动降级池含日本家宽节点且排首位", group(cfg, "🤖 AI 自动降级").proxies[0].includes("Tokyo"), JSON.stringify(group(cfg, "🤖 AI 自动降级").proxies));
+  check("AI只有一个可见组", cfg["proxy-groups"].filter(g => g.name.includes("AI") && !g.hidden).length === 1);
   check("香港节点不进AI候选", !group(cfg, "🤖 智能 AI").proxies.some(n => n.includes("香港")));
   check("TCP节点时拦截QUIC", cfg.rules.some(r => r.includes("NETWORK,udp") && r.includes("443")));
 }
@@ -135,18 +136,18 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     node("美国 04 原生", "vless", { server: "y.example.com" }),     // 原生层
     node("美国 05", "vless", { server: "z.example.com" })           // 普通 -> 其他层
   ]});
-  const tier1 = group(cfg, "🤖 AI-家宽"), tier2 = group(cfg, "🤖 AI-原生"), tier3 = group(cfg, "🤖 AI-其他");
-  check("运营商域名节点进AI家宽层", tier1.proxies.some(n => n.includes("美国 01")), JSON.stringify(tier1.proxies));
-  check("静态住宅排家宽层首位", tier1.proxies[0].includes("静态住宅"), JSON.stringify(tier1.proxies));
-  check("原生节点进AI原生层", tier2.proxies.some(n => n.includes("美国 04")));
-  check("机房域名节点沉到其他层末尾", tier3.proxies[tier3.proxies.length - 1].includes("美国 02"), JSON.stringify(tier3.proxies));
-  check("AI层为fallback质量序而非测速", tier1.type === "fallback" && tier3.type === "fallback");
-  check("AI层lazy探测省电", tier1.lazy === true);
-  // 无家宽时: 级联只剩原生/其他, 仍按质量降级
+  const pool = group(cfg, "🤖 AI 自动降级");
+  const pos = (kw) => pool.proxies.findIndex(n => n.includes(kw));
+  check("静态住宅排AI池首位", pool.proxies[0].includes("静态住宅"), JSON.stringify(pool.proxies));
+  check("运营商域名节点排原生之前", pos("美国 01") > -1 && pos("美国 01") < pos("美国 04"), JSON.stringify(pool.proxies));
+  check("原生节点排普通之前", pos("美国 04") < pos("美国 05"), JSON.stringify(pool.proxies));
+  check("机房域名节点沉到AI池末尾", pool.proxies[pool.proxies.length - 1].includes("美国 02"), JSON.stringify(pool.proxies));
+  check("AI池为fallback质量序而非测速", pool.type === "fallback");
+  check("AI池lazy探测省电且隐藏", pool.lazy === true && pool.hidden === true);
+  // 无家宽时: 池内仍按质量降级, 原生排机房之前
   const cfg2 = main({ proxies: [node("日本 01", "vless", { server: "tokyo.hetzner.com" }), node("日本 02 原生")] });
-  check("无家宽时不生成家宽层", !group(cfg2, "🤖 AI-家宽"));
-  check("无家宽时级联首选原生层", group(cfg2, "🤖 AI 自动降级").proxies[0] === "🤖 AI-原生",
-    JSON.stringify(group(cfg2, "🤖 AI 自动降级").proxies));
+  const pool2 = group(cfg2, "🤖 AI 自动降级").proxies;
+  check("无家宽时原生节点排首位降级", pool2[0].includes("日本 02"), JSON.stringify(pool2));
 }
 {
   // DNS/WebRTC 优化项

@@ -78,7 +78,7 @@ const main = (config, profileName) => {
   const fixedGroupNames = [
     "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🚀 链式前置",
     "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动", "✈️ Telegram", "🐙 GitHub",
-    "🤖 AI-家宽", "🤖 AI-原生", "🤖 AI-其他", "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
+    "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
 
@@ -321,28 +321,18 @@ const main = (config, profileName) => {
     return !matchKeywords(n, aiSoftExcludeKw);
   });
   const aiPool = aiCandidateNodes.length ? aiCandidateNodes : allNormal;
-  // 三层互斥：家宽层(>=60，含运营商域名识别) / 原生层(20~59，原生/专线) / 其他(<20，含机房扣分)
-  const aiTier1 = byQuality(aiPool.filter((n) => aiQualityScore(n) >= 60));
-  const aiTier2 = byQuality(aiPool.filter((n) => { const s = aiQualityScore(n); return s >= 20 && s < 60; }));
-  const aiTier3 = byQuality(aiPool.filter((n) => aiQualityScore(n) < 20));
-  const aiTiers = [
-    { name: "🤖 AI-家宽", nodes: aiTier1 },
-    { name: "🤖 AI-原生", nodes: aiTier2 },
-    { name: "🤖 AI-其他", nodes: aiTier3 }
-  ].filter((t) => t.nodes.length);
-  // 层内改 fallback 按质量序：选第一个能通过 AI 端点探测的最高质量节点，
-  // 探测被拒（403 等）的自动跳过；无家宽时级联降级到下一层质量最高的可用 IP。
+  // 单池质量序：全部 AI 候选按质量分排序（家宽/运营商 > 原生/专线 > 普通/机房），
+  // 一个隐藏 fallback 组按序探测 AI 端点，选第一个能通过的最高质量节点，
+  // 探测被拒（403 等）自动跳过；无家宽时自然降级到池中质量最高的可用 IP。
   // 相比 url-test 选最快，出口 IP 更稳定，不易触发 AI 风控。
   // lazy:true 仅 AI 组有流量时探测，闲置不唤醒射频，手机省电；间隔 900s。
-  const aiTierGroups = aiTiers.map((t) =>
-    createTestGroup(t.name, "fallback", t.nodes, true, aiTestUrl,
-      { "max-failed-times": 3, interval: 900, lazy: true })
-  );
+  // 界面上只显示「🤖 智能 AI」一个组，自动降级组隐藏。
   const aiCascadeName = "🤖 AI 自动降级";
   const aiCascadeGroup = createTestGroup(
-    aiCascadeName, "fallback", aiTiers.map((t) => t.name), true, aiTestUrl,
-    { "max-failed-times": 2, interval: 900, lazy: true }
+    aiCascadeName, "fallback", byQuality(aiPool), true, aiTestUrl,
+    { "max-failed-times": 3, interval: 900, lazy: true }
   );
+
   
   // ================= 6. 全局：低开销优先 =================
   config["mode"] = "rule";
@@ -503,7 +493,6 @@ const main = (config, profileName) => {
     createSelectGroup("🎥 流媒体", ["🎥 Netflix自动", "🎥 Disney自动", ...appSelectList]),
     createSelectGroup("✈️ Telegram", appSelectList),
     createSelectGroup("🐙 GitHub", appSelectList),
-    ...aiTierGroups,
     aiCascadeGroup,
     createSelectGroup("🤖 智能 AI", aiSelectList),
     createSelectGroup("🐟 漏网之鱼", ["🌍 总出口", "♻️ 自动选择", "🔯 故障转移", "👋 手动切换", ...relayEntry, ...activeRegionGroups, "DIRECT"]),
