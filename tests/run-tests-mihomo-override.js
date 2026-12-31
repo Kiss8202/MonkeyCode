@@ -236,6 +236,16 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("顶部加探测组自动进流媒体选项", !!group(cfg, "🎥 HBO自动") && group(cfg, "🎥 流媒体").proxies.includes("🎥 HBO自动"));
 }
 {
+  // options IPv6 总开关 + 节点 IP 版本
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("默认IPv6开启且节点ipv4优先", cfg.ipv6 === true && cfg.proxies[0]["ip-version"] === "ipv4-prefer" && !!cfg.tun["inet6-address"]);
+  const main2 = new Function(code.replace("ipv6: true,", "ipv6: false,") + "\nreturn main;")();
+  const cfg2 = main2({ proxies: [node("美国 01")], tun: { "inet6-address": ["fd00::1/126"] } });
+  check("关IPv6时全局/DNS/TUN/fake-ip全关", cfg2.ipv6 === false && cfg2.dns.ipv6 === false &&
+    !cfg2.tun["inet6-address"] && !cfg2.dns["fake-ip-range6"] &&
+    cfg2.tun["route-address"].length === 2);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

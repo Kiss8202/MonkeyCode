@@ -123,6 +123,8 @@ const main = (config, profileName) => {
 
   // ================= 开关选项（手动维护） =================
   let options = {
+    ipv6: true,                // IPv6 总开关：false 时全局/DNS/TUN/fake-ip 的 v6 全部关闭（本地无 v6 时可关，省电防直连 v6 目标卡住）
+    ipVersion: "ipv4-prefer",  // 节点连接 IP 版本：ipv4-prefer / ipv6-prefer / ipv4 / ipv6 / dual
     tunStack: "mips",          // TUN 协议栈：mips / mixed / system / gvisor
     tunMtu: 1500,              // TUN MTU，9000 吞吐略好但耗电/兼容性取舍，默认 1500
     tcpConcurrent: false,      // TCP 并发连接，true 更快但费电
@@ -319,7 +321,7 @@ const main = (config, profileName) => {
   const oldNameCount = new Map();
   validProxies.forEach((p) => oldNameCount.set(p.name, (oldNameCount.get(p.name) || 0) + 1));
   validProxies.forEach((p) => {
-    p["ip-version"] = "ipv4-prefer"; // IPv4 优先，无 IPv4 记录时回退 IPv6
+    p["ip-version"] = options.ipVersion; // 节点连接 IP 版本，顶部 options 可调
     if (p["udp"] === undefined) p["udp"] = true;
     const oldName = p.name;
     p.name = p.name.trim();
@@ -482,7 +484,7 @@ const main = (config, profileName) => {
   // ================= 6. 全局：低开销优先 =================
   config["mode"] = "rule";
   config["log-level"] = "warning";
-  config["ipv6"] = true;
+  config["ipv6"] = options.ipv6;
   config["tcp-concurrent"] = options.tcpConcurrent;
   config["unified-delay"] = true;
   config["find-process-mode"] = "off";
@@ -519,12 +521,12 @@ const main = (config, profileName) => {
     // 完全锥形 NAT，游戏联机/语音/P2P 打洞友好
     "endpoint-independent-nat": true,
     "inet4-address": ["172.19.0.1/30"],
-    "inet6-address": ["fdfe:dcba:9876::1/126"],
-    "route-address": [
-      "0.0.0.0/1", "128.0.0.0/1",
-      "::/1", "8000::/1"
-    ]
+    ...(options.ipv6 ? { "inet6-address": ["fdfe:dcba:9876::1/126"] } : {}),
+    "route-address": options.ipv6
+      ? ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"]
+      : ["0.0.0.0/1", "128.0.0.0/1"]
   });
+  if (!options.ipv6) delete config["tun"]["inet6-address"];
   const geoxBase = "https://" + "fastly.jsdelivr.net" + "/gh/MetaCubeX/meta-rules-dat@release/";
   config["geox-url"] = {
     geoip: geoxBase + "geoip.dat",
@@ -560,12 +562,12 @@ const main = (config, profileName) => {
   const cnDns = dnsServers.bootstrap;
   const cnDoh = dnsServers.cnDoh;
   config["dns"] = {
-    enable: true, ipv6: true,
+    enable: true, ipv6: options.ipv6,
     "prefer-h3": false,
     "cache-algorithm": "arc",
     "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
     // 修复：ipv6 已开启但未设 fake-ip-range6 时 AAAA 不走 fake-ip 映射，补上与 TUN inet6 同段的范围
-    "fake-ip-range6": "fdfe:dcba:9876::1/64",
+    ...(options.ipv6 ? { "fake-ip-range6": "fdfe:dcba:9876::1/64" } : {}),
     "fake-ip-filter-mode": "blacklist",
     "fake-ip-filter": [
       "geosite:private", "geosite:category-ntp", "*.lan", "*.local", "localhost",
