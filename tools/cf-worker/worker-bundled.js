@@ -3085,11 +3085,860 @@ var {
   safeDump
 } = yaml;
 
-// src/override.txt
-var override_default = 'const main = (config, profileName) => {\n  // \u4FEE\u590D\uFF1Aconfig \u4E3A null/\u975E\u5BF9\u8C61\u65F6\u4E0D\u518D\u629B\u9519\uFF0C\u9000\u5316\u4E3A\u7A7A\u914D\u7F6E\u7EE7\u7EED\u751F\u6210\n  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};\n  // ================= 0. \u5FEB\u6377\u81EA\u5B9A\u4E49\u533A\uFF1A\u81EA\u5B9A\u4E49\u76F4\u8FDE =================\n  let customDirectList = [\n    // \u56FD\u5185\u5E38\u7528\u670D\u52A1\u515C\u5E95\u76F4\u8FDE\uFF08\u89C4\u5219\u96C6\u6F0F\u7F51\u65F6\u7528\uFF09\n    "deepseek.com",\n    // \u817E\u8BAF / \u5FAE\u4FE1\n    "qq.com", "qpic.cn", "qlogo.cn", "gtimg.com", "servicewechat.com", "tenpay.com",\n    // \u963F\u91CC / \u6DD8\u5B9D\n    "taobao.com", "tmall.com", "alicdn.com", "aliyun.com", "aliyuncs.com",\n    // \u4EAC\u4E1C\n    "jd.com", "360buyimg.com", "jdstatic.com",\n    // B \u7AD9\n    "bilibili.com", "bilivideo.com", "bilivideo.cn", "b23.tv",\n    // \u6296\u97F3 / \u5B57\u8282\u6838\u5FC3\n    "douyin.com", "douyincdn.com", "douyinvod.com", "douyinpic.com", "douyinstatic.com",\n    "iesdouyin.com", "snssdk.com", "amemv.com", "pstatp.com", "byteimg.com",\n    "bytedance.com", "bytedance.net", "bytecdn.cn", "toutiao.com", "toutiaoimg.com",\n    "toutiaostatic.com", "ixigua.com", "zijieapi.com", "feelgood.cn", "douyinliving.com",\n    // \u77E5\u4E4E / \u7F51\u6613 / \u65B0\u6D6A\n    "zhihu.com", "zhimg.com", "163.com", "netease.com", "weibo.com", "weibo.cn", "sinaimg.cn",\n    // \u767E\u5EA6\n    "baidu.com", "bdstatic.com"\n  ];\n  // \u5E7F\u544A\u767D\u540D\u5355\uFF1A\u88AB\u5E7F\u544A\u89C4\u5219\u8BEF\u4F24\u5BFC\u81F4\u89C6\u9891\u5361\u4F4F/\u529F\u80FD\u5F02\u5E38\u7684\u57DF\u540D\u586B\u8FD9\u91CC\uFF0C\u76F4\u8FDE\u653E\u884C\u4E14\u4F18\u5148\u4E8E\u5E7F\u544A\u89C4\u5219\n  let adWhitelist = [\n    // "example-ads.com",\n  ];\n  // ================= \u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u914D\u7F6E\uFF08\u6570\u7EC4\u9A71\u52A8\uFF0C\u53EF\u65E0\u9650\u6269\u5C55\uFF09 =================\n  // \u6BCF\u4E2A\u6761\u76EE = \u4E00\u4E2A\u72EC\u7ACB\u5206\u6D41\u7EC4\uFF1A\u7EC4\u540D + \u57DF\u540D\u5217\u8868\uFF08\u542B\u5168\u90E8\u5B50\u57DF\u540D\uFF09\u3002\n  // \u52A0\u65B0\u7EC4\u53EA\u9700\u6DFB\u4E00\u4E2A { name, domains } \u6761\u76EE\uFF0C\u7B56\u7565\u7EC4 / \u5206\u6D41\u89C4\u5219 / DNS policy / \u7EC4\u540D\u5360\u4F4D\u5168\u81EA\u52A8\u751F\u6210\u3002\n  // \u5404\u7EC4\u9ED8\u8BA4\u8DDF\u968F\u603B\u51FA\u53E3\uFF0C\u5728\u5BA2\u6237\u7AEF\u91CC\u5404\u81EA\u72EC\u7ACB\u5207\u6362\uFF08\u81EA\u52A8/\u624B\u52A8/\u843D\u5730/\u5730\u533A/\u5355\u8282\u70B9/\u76F4\u8FDE\uFF09\uFF0C\u4E92\u4E0D\u5F71\u54CD\u3002\n  // \u6CE8\u610F\uFF1A\n  // 1. \u4E0E AI \u57DF\u540D\u5217\u8868\u91CD\u53E0\u65F6 AI \u4F18\u5148\uFF0C\u4E0E\u6D41\u5A92\u4F53\u5217\u8868\u91CD\u53E0\u65F6\u81EA\u5B9A\u4E49\u7EC4\u4F18\u5148\uFF1B\n  // 2. \u540C\u4E00\u57DF\u540D\u5199\u8FDB\u591A\u4E2A\u7EC4\u65F6\uFF0C\u6392\u5728\u524D\u9762\u7684\u7EC4\u4F18\u5148\uFF1B\n  // 3. \u57DF\u540D\u9ED8\u8BA4\u6309\u5883\u5916\u5904\u7406\uFF08\u56FA\u5B9A\u8D70\u5883\u5916 DoH \u9632\u6C61\u67D3\uFF09\uFF0C\u7EC4\u5185\u5207 DIRECT \u4E5F\u4E0D\u843D\u56FD\u5185 DNS\u3002\n  let customRouteGroups = [\n  { name: "\u{1F3AF} YouTube \u5206\u6D41", domains: [\n    "youtube.com",\n    "youtu.be",\n    "googlevideo.com",\n    "ytimg.com",\n    "ggpht.com",\n    "youtube-nocookie.com",\n    "yt.be",\n    "ytstatic.com",\n    "youtubei.googleapis.com",     // YouTube API\uFF0C\u4E0D\u5C5E\u4E8E youtube.com\n    "yt3.ggpht.com",\n    "yt4.ggpht.com",\n  ] },\n    { name: "\u{1F3AF} GoogLe \u5206\u6D41", domains: [\n      "google.com",\n      "gstatic.com",\n      "googleusercontent.com",\n    ] },\n    { name: "\u{1F3AF} PikPak \u5206\u6D41", domains: [\n      "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me",\n    ] },\n    // \u6CE8\u610F\uFF1A\u4E0B\u9762\u4E24\u7EC4\u7EC4\u540D\u88AB\u89C4\u5219\u533A\u7684 GEOSITE/IP \u89C4\u5219\u5F15\u7528\uFF0C\u4E0D\u8981\u6539\u540D\uFF08\u6539\u540D\u9700\u540C\u6B65\u6539\u89C4\u5219\u533A\uFF09\n    { name: "\u{1F3AF} Telegram \u5206\u6D41", domains: [\n      "t.me", "tdesktop.com", "telegra.ph", "telegram.me", "telegram.org", "telesco.pe",\n    ] },\n    { name: "\u{1F3AF} GitHub \u5206\u6D41", domains: [\n      "github.com", "githubusercontent.com", "github.io", "githubassets.com", "ghcr.io",\n    ] },\n    // { name: "\u{1F3AF} \u81EA\u5B9A\u4E49\u5206\u6D41 2", domains: [\n      // \u4EE5\u540E\u9700\u8981\u65F6\u52A0\uFF0C\u4F8B\u5982\uFF1A\n      // "example.com",\n    // ] },\n  ];\n\n  // ================= AI \u57DF\u540D\u5217\u8868\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u65B0 AI \u670D\u52A1\u51FA\u6765\u65F6\u5F80\u8FD9\u91CC\u52A0\u57DF\u540D\u5373\u53EF\uFF08\u542B\u5168\u90E8\u5B50\u57DF\u540D\uFF09\uFF0C\u89C4\u5219\u4E0E DNS policy \u81EA\u52A8\u751F\u6210\uFF0C\u7EDF\u4E00\u8D70\u300C\u{1F916} \u667A\u80FD AI\u300D\u3002\n  // \u53EA\u5199\u4E3B\u57DF\u540D\uFF0C\u4E0D\u7528\u5E26 www.\uFF1B\u5199\u9519\u683C\u5F0F\u4F1A\u81EA\u52A8\u6E05\u6D17/\u4E22\u5F03\u3002\u540C\u4E00\u57DF\u540D\u4E5F\u5199\u8FDB\u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u65F6\uFF0CAI \u4F18\u5148\u3002\n  let aiDomainList = [\n    // OpenAI / ChatGPT / Sora\n    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com",\n    // Anthropic / Claude\n    "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "anthropicusercontent.com",\n    // Google Gemini / AI Studio / NotebookLM\n    "gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com",\n    "ai.google.dev", "makersuite.google.com", "notebooklm.google.com",\n    // Meta Muse\n    "muse.ai", "meta.ai", "metaaivm.com", "metaaiusercontent.com",\n    // xAI Grok\n    "x.ai", "grok.com",\n    // Microsoft Copilot\n    "copilot.microsoft.com", "githubcopilot.com",\n    // \u5176\u4ED6 AI\n    "perplexity.ai", "pplx.ai", "mistral.ai", "poe.com", "character.ai",\n    "huggingface.co", "replicate.com", "openrouter.ai", "groq.com", "cohere.com",\n    "cursor.com", "cursor.sh", "codeium.com",\n    // \u65B0 AI \u57DF\u540D\u52A0\u5728\u8FD9\u91CC\uFF0C\u4F8B\u5982\uFF1A\n    // "newai.com",\n  ];\n\n  // ================= \u6D41\u5A92\u4F53\u57DF\u540D\u5217\u8868\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u65B0\u6D41\u5A92\u4F53\u670D\u52A1\u5F80\u8FD9\u91CC\u52A0\u57DF\u540D\u5373\u53EF\uFF08\u542B\u5168\u90E8\u5B50\u57DF\u540D\uFF09\uFF0C\u7EDF\u4E00\u8D70\u300C\u{1F3A5} \u6D41\u5A92\u4F53\u300D\u7EC4\uFF08Netflix/Disney \u81EA\u52A8\u63A2\u6D4B+\u624B\u52A8\uFF09\u3002\n  // \u4E0E\u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u91CD\u53E0\u65F6\u81EA\u5B9A\u4E49\u7EC4\u4F18\u5148\uFF08\u5982 YouTube \u5206\u6D41\u7EC4\u5148\u547D\u4E2D\uFF09\uFF1B\u4E0E AI \u5217\u8868\u91CD\u53E0\u65F6 AI \u4F18\u5148\u3002\n  let streamDomainList = [\n    // X / Twitter\n    "x.com", "twitter.com", "t.co", "twimg.com", "pscp.tv",\n    // YouTube\uFF08\u5DF2\u88AB YouTube \u5206\u6D41\u7EC4\u5148\u547D\u4E2D\uFF0C\u8FD9\u91CC\u4F5C\u515C\u5E95\uFF1A\u5220\u6389\u8BE5\u7EC4\u540E\u4ECD\u8D70\u6D41\u5A92\u4F53\uFF09\n    "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com",\n    "fonts.googleapis.com",\n    // \u65B0\u6D41\u5A92\u4F53\u57DF\u540D\u52A0\u5728\u8FD9\u91CC\uFF0C\u4F8B\u5982\uFF1A\n    // "netflix.com", "disneyplus.com",\n  ];\n\n  // ================= \u5730\u533A\u5B9A\u4E49\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u52A0\u4E00\u884C\u5C31\u591A\u4E00\u4E2A\u5730\u533A\u7EC4\uFF08+\u9690\u85CF\u6D4B\u901F\u7EC4\uFF09\uFF1Bkw \u662F\u8282\u70B9\u540D\u5339\u914D\u5173\u952E\u8BCD\u3002AI \u5730\u533A\u53CB\u597D\u5EA6\u6392\u5E8F\u590D\u7528\u8FD9\u91CC\u3002\n  let regions = [\n    { group: "\u{1F1ED}\u{1F1F0} \u9999\u6E2F\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1ED}\u{1F1F0} \u9999\u6E2F - \u81EA\u52A8\u6D4B\u901F", kw: ["\u9999\u6E2F", "HK", "Hong Kong", "HongKong"] },\n    { group: "\u{1F1F9}\u{1F1FC} \u53F0\u6E7E\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1F9}\u{1F1FC} \u53F0\u6E7E - \u81EA\u52A8\u6D4B\u901F", kw: ["\u53F0\u6E7E", "TW", "Taiwan", "Taipei", "\u65B0\u5317", "\u5F70\u5316"] },\n    { group: "\u{1F1FA}\u{1F1F8} \u7F8E\u56FD\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1FA}\u{1F1F8} \u7F8E\u56FD - \u81EA\u52A8\u6D4B\u901F", kw: ["\u7F8E\u56FD", "US", "United States", "America", "Los Angeles", "San Jose", "Seattle", "Dallas", "Chicago", "New York", "Silicon", "\u51E4\u51F0\u57CE", "\u5723\u4F55\u585E", "\u6D1B\u6749\u77F6", "\u897F\u96C5\u56FE"] },\n    { group: "\u{1F1E9}\u{1F1EA} \u5FB7\u56FD\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1E9}\u{1F1EA} \u5FB7\u56FD - \u81EA\u52A8\u6D4B\u901F", kw: ["\u5FB7\u56FD", "DE", "Germany", "Frankfurt", "\u6CD5\u5170\u514B\u798F"] },\n    { group: "\u{1F1EF}\u{1F1F5} \u65E5\u672C\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1EF}\u{1F1F5} \u65E5\u672C - \u81EA\u52A8\u6D4B\u901F", kw: ["\u65E5\u672C", "JP", "Japan", "Tokyo", "Osaka", "\u4E1C\u4EAC", "\u5927\u962A"] },\n    { group: "\u{1F1F8}\u{1F1EC} \u65B0\u52A0\u5761\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1F8}\u{1F1EC} \u65B0\u52A0\u5761 - \u81EA\u52A8\u6D4B\u901F", kw: ["\u65B0\u52A0\u5761", "SG", "Singapore", "\u72EE\u57CE"] },\n    // \u65B0\u5730\u533A\u52A0\u5728\u8FD9\u91CC\uFF0C\u4F8B\u5982\uFF1A\n    // { group: "\u{1F1F0}\u{1F1F7} \u97E9\u56FD\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1F0}\u{1F1F7} \u97E9\u56FD - \u81EA\u52A8\u6D4B\u901F", kw: ["\u97E9\u56FD", "KR", "Korea", "Seoul", "\u9996\u5C14"] },\n  ];\n\n  // ================= \u5F00\u5173\u9009\u9879\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  let options = {\n    ipv6: true,                // IPv6 \u603B\u5F00\u5173\uFF1Afalse \u65F6\u5168\u5C40/DNS/TUN/fake-ip \u7684 v6 \u5168\u90E8\u5173\u95ED\uFF08\u672C\u5730\u65E0 v6 \u65F6\u53EF\u5173\uFF0C\u7701\u7535\u9632\u76F4\u8FDE v6 \u76EE\u6807\u5361\u4F4F\uFF09\n    ipVersion: "ipv4-prefer",  // \u8282\u70B9\u8FDE\u63A5 IP \u7248\u672C\uFF1Aipv4-prefer / ipv6-prefer / ipv4 / ipv6 / dual\n    tunStack: "mips",          // TUN \u534F\u8BAE\u6808\uFF1Amips / mixed / system / gvisor\n    tunMtu: 1500,              // TUN MTU\uFF0C9000 \u541E\u5410\u7565\u597D\u4F46\u8017\u7535/\u517C\u5BB9\u6027\u53D6\u820D\uFF0C\u9ED8\u8BA4 1500\n    tcpConcurrent: true,      // TCP \u5E76\u53D1\u8FDE\u63A5\uFF0Ctrue \u66F4\u5FEB\u4F46\u8D39\u7535\n    healthInterval: 900,       // \u5065\u5EB7\u68C0\u67E5\u95F4\u9694\uFF08\u79D2\uFF09\uFF0C\u8D8A\u5927\u8D8A\u7701\u7535\u3001\u6545\u969C\u53D1\u73B0\u8D8A\u6162\n    healthLazy: true,          // true=\u7EC4\u5185\u65E0\u6D41\u91CF\u65F6\u4E0D\u63A2\u6D4B\uFF08\u7701\u7535\uFF09\n    urlTestTolerance: 50,      // \u81EA\u52A8\u6D4B\u901F\u5BB9\u5DEE\uFF08ms\uFF09\n    generalTestUrl: "http://www.gstatic.com/generate_204",\n    // AI \u63A2\u6D4B\u7AEF\u70B9\uFF1A\u6CE8\u610F\u5BF9\u673A\u623F IP \u53EF\u80FD\u8FD4\u56DE 403\uFF0C\u63A2\u6D4B\u5931\u8D25\u4E0D\u5B8C\u5168\u7B49\u4EF7\u4E8E AI \u4E0D\u53EF\u7528\n    aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",\n    geoUpdateInterval: 168,    // geo \u6570\u636E\u66F4\u65B0\u95F4\u9694\uFF08\u5C0F\u65F6\uFF09\n    ruleSetInterval: 86400,    // \u89C4\u5219\u96C6\u66F4\u65B0\u95F4\u9694\uFF08\u79D2\uFF09\n  };\n\n  // ================= DNS \u670D\u52A1\u5668\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  let dnsServers = {\n    // \u6D77\u5916 DoH\uFF08\u7ECF DNS \u7B56\u7565\u7EC4\u4EE3\u7406\u67E5\u8BE2\uFF0C#DNS \u540E\u7F00\u811A\u672C\u81EA\u52A8\u52A0\uFF0C\u4E0D\u8981\u81EA\u5DF1\u5199\uFF09\n    overseas: ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"],\n    // \u56FD\u5185 DoH\uFF08\u52A0\u5BC6\u89E3\u6790\u56FD\u5185\u57DF\u540D\uFF1B\u672B\u5C3E IP \u5F62\u5F0F\u515C\u5E95\uFF0Cbootstrap \u53CC\u6302\u65F6\u4ECD\u53EF\u52A0\u5BC6\uFF09\n    cnDoh: ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "https://223.5.5.5/dns-query"],\n    // bootstrap \u660E\u6587 DNS\uFF1A\u4EC5\u7528\u4E8E\u89E3\u6790 DoH \u670D\u52A1\u5668\u81EA\u8EAB\u57DF\u540D\uFF0C\u5FC5\u987B\u662F IP\n    bootstrap: ["223.5.5.5", "119.29.29.29"],\n  };\n\n  // ================= \u89C4\u5219\u96C6\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // name \u88AB\u89C4\u5219\u533A\u5F15\u7528\uFF08ADS/AI/STREAM/TELEGRAM_IP/CN_IP \u4E0D\u8981\u6539\u540D\uFF09\uFF1B\u65B0\u89C4\u5219\u96C6\u52A0\u4E00\u884C\uFF0C\n  // \u518D\u5230\u89C4\u5219\u533A\u52A0\u4E00\u6761 RULE-SET,\u540D\u5B57,\u7B56\u7565\u7EC4 \u5373\u53EF\u3002type: geosite=\u57DF\u540D\u96C6 / geoip=IP\u96C6\n  let ruleProviders = [\n    { name: "ADS", type: "geosite", file: "category-ads-all" },\n    { name: "AI", type: "geosite", file: "category-ai-!cn" },\n    { name: "STREAM", type: "geosite", file: "category-media" },\n    { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },\n    { name: "CN_IP", type: "geoip", file: "cn" },\n  ];\n\n  // ================= \u6D41\u5A92\u4F53\u63A2\u6D4B\u7EC4\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u52A0\u4E00\u884C\u5C31\u591A\u4E00\u4E2A\u9690\u85CF\u63A2\u6D4B\u7EC4\uFF0C\u5E76\u81EA\u52A8\u51FA\u73B0\u5728\u300C\u{1F3A5} \u6D41\u5A92\u4F53\u300D\u7EC4\u9009\u9879\u6700\u524D\u9762\n  let streamProbeGroups = [\n    { name: "\u{1F3A5} Netflix\u81EA\u52A8", url: "https://www.netflix.com/favicon.ico" },\n    { name: "\u{1F3A5} Disney\u81EA\u52A8", url: "https://www.disneyplus.com/favicon.ico" },\n    // { name: "\u{1F3A5} HBO\u81EA\u52A8", url: "https://www.max.com/favicon.ico" },\n  ];\n\n  // ================= AI \u8D28\u91CF\u8BC4\u5206\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // [\u5206\u6570, \u5339\u914D\u6B63\u5219]\uFF1A\u5BF9\u8282\u70B9\u540D+\u670D\u52A1\u5668\u57DF\u540D\u5339\u914D\uFF0C\u547D\u4E2D\u7D2F\u52A0\u3002\u4E70\u4E86\u65B0\u5546\u5BB6\u628A\u57DF\u540D/\u5173\u952E\u8BCD\u52A0\u8FDB\u5BF9\u5E94\u6863\u3002\n  let aiScoreRules = [\n    [100, /\u9759\u6001\\s*(\u4F4F\u5B85|\u5BB6\u5BBD)|static\\s*residential/i],\n    [80, /\u4F4F\u5B85|\u5BB6\u5BBD|\u5BBD\u5E26|\u5BB6\u5EAD\u5BBD\u5E26|residential|\u661F\u94FE|starlink/i],\n    [60, /(^|[^a-z])(comcast|xfinity|verizon|spectrum|charter|cox|frontier|centurylink|optimum|softbank|biglobe|hinet|chunghwa|seednet|singtel|starhub|unifi|maxis|telstra|optus|rogers|telus|shaw|virginmedia|talktalk|telekom|movistar|kpn|ziggo|telenor|telia|elisa)([^a-z]|$)/i],\n    [40, /\u539F\u751F|native|(^|[^a-z])isp([^a-z]|$)/i],\n    [20, /\u4E13\u7EBF|iepl|iplc/i],\n    [-80, /\u673A\u623F|\u6570\u636E\u4E2D\u5FC3|\u5E7F\u64AD|datacenter|data\\s*center|hosting|broadcast|(^|[^a-z])(vultr|digitalocean|linode|hetzner|ovh|amazonaws|azure|oraclecloud|aliyun|tencentcloud|bandwagon|dmit|racknerd|buyvm|hostdare|leaseweb|contabo|netcup|scaleway|upcloud|kamatera|hostinger|psychz|quadranet|colocrossing|sharktech|vps|cloud)([^a-z]|$)/i]\n  ];\n  // AI \u6392\u9664\u5730\u533A\uFF1A\u786C\u6392\u9664\u4E0D\u88AB\u53F0\u6E7E\u8C41\u514D\u8986\u76D6\uFF1B\u8F6F\u6392\u9664\u53EF\u88AB\u53F0\u6E7E\u8C41\u514D\uFF08\u542B\u53F0\u6E7E\u5B57\u6837\u7684\u8282\u70B9\u653E\u884C\uFF09\n  let aiHardExcludeKw = ["\u9999\u6E2F", "HK", "Hong Kong", "HongKong", "\u6FB3\u95E8", "Macau", "\u4FC4\u7F57\u65AF", "RU", "Russia"];\n  let aiSoftExcludeKw = ["\u4E2D\u56FD", "China", "CN", "\u56DE\u56FD", "Domestic"];\n  // AI \u5730\u533A\u53CB\u597D\u5EA6\u6392\u5E8F\uFF08\u540C\u5206\u65F6\u9760\u524D\u5730\u533A\u4F18\u5148\uFF1B\u540D\u5B57\u987B\u4E0E regions \u91CC\u7684\u7EC4\u540D\u5BF9\u5E94\uFF09\n  let aiPriorityRegions = ["\u7F8E\u56FD", "\u65E5\u672C", "\u65B0\u52A0\u5761", "\u53F0\u6E7E", "\u5FB7\u56FD"];\n\n  // ================= \u4FE1\u606F\u8282\u70B9\u8FC7\u6EE4\u8BCD\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // substring\uFF1A\u540D\u5B57\u91CC\u51FA\u73B0\u5C31\u5224\u4FE1\u606F\u8282\u70B9\uFF1Bambiguous\uFF1A\u4EC5\u5F00\u5934\u6216\u7D27\u8DDF\u5192\u53F7\u65F6\u624D\u5224\uFF08\u9632\u8BEF\u6740\u6B63\u5E38\u8282\u70B9\uFF09\n  let infoNodeKeywords = {\n    substring: ["\u5269\u4F59\u6D41\u91CF", "\u5957\u9910\u5230\u671F", "\u8DDD\u79BB\u4E0B\u6B21", "expire", "traffic"],\n    ambiguous: ["\u5B98\u7F51", "\u5730\u5740", "\u91CD\u7F6E", "\u8FC7\u671F", "\u7EF4\u62A4", "\u6545\u969C", "\u4E0B\u7EBF", "\u6D4B\u8BD5"],\n  };\n\n  // ================= fake-ip \u767D\u540D\u5355\u57DF\u540D\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u8FD9\u4E9B\u57DF\u540D\u8FD4\u56DE\u771F\u5B9E IP \u4E0D\u8D70 fake-ip\uFF08\u63A8\u9001/\u7269\u8054\u7F51\u7B49\u9700\u8981\u771F\u5B9E IP \u7684\u670D\u52A1\uFF09\uFF0CDNS \u4E0E\u55C5\u63A2\u4E24\u5904\u81EA\u52A8\u540C\u6B65\n  let fakeIpWhitelist = ["push.apple.com", "mijia.iot.mi.com"];\n\n  // ================= \u62E6\u622A\u540D\u5355\uFF08\u624B\u52A8\u7EF4\u62A4\uFF09 =================\n  // \u6D4F\u89C8\u5668/\u5E94\u7528\u81EA\u5E26 DoH \u57DF\u540D\uFF1A\u62E6\u622A\u540E\u5F3A\u5236\u56DE\u843D\u672C\u5730 DNS\uFF0C\u9632\u6CC4\u9732/\u7ED5\u8FC7\u5206\u6D41\u3002\u67D0 App \u5F02\u5E38\u65F6\u4ECE\u8FD9\u91CC\u5220\u6389\u5BF9\u5E94\u57DF\u540D\n  let dohBlockList = [\n    "dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "mozilla.cloudflare-dns.com",\n    "security.cloudflare-dns.com", "family.cloudflare-dns.com", "one.one.one.one",\n    "dns.quad9.net", "dns9.quad9.net", "dns10.quad9.net", "dns11.quad9.net",\n    "doh.opendns.com", "dns.adguard-dns.com", "unfiltered.adguard-dns.com", "family.adguard-dns.com",\n    "doh.cleanbrowsing.org", "dns.nextdns.io", "dns.controld.com", "doh.libredns.gr"\n  ];\n  // WebRTC STUN \u57DF\u540D\uFF1A\u9759\u9ED8\u4E22\u5F03\u9632\u771F\u5B9E IP \u6CC4\u9732\uFF08stun*/turn* \u5B50\u57DF\u540D\u6B63\u5219\u5728\u89C4\u5219\u533A\uFF09\n  let stunDomainList = [\n    "stun.l.google.com", "stun1.l.google.com", "stun2.l.google.com",\n    "stun3.l.google.com", "stun4.l.google.com", "stun.cloudflare.com"\n  ];\n\n\n  // ================= \u9876\u90E8\u914D\u7F6E\u6821\u9A8C\u515C\u5E95 =================\n  // \u624B\u6539\u9876\u90E8\u914D\u7F6E\u5199\u9519\u683C\u5F0F\u65F6\u56DE\u9000\u5B89\u5168\u9ED8\u8BA4\u503C\uFF0C\u907F\u514D\u6574\u4EFD\u914D\u7F6E\u52A0\u8F7D\u5931\u8D25\n  {\n    const d = { ipv6: true, ipVersion: "ipv4-prefer", tunStack: "mips", tunMtu: 1500,\n      tcpConcurrent: true, healthInterval: 900, healthLazy: true, urlTestTolerance: 50,\n      generalTestUrl: "http://www.gstatic.com/generate_204",\n      aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",\n      geoUpdateInterval: 168, ruleSetInterval: 86400 };\n    options = (options && typeof options === "object") ? options : {};\n    for (const k of Object.keys(d)) if (options[k] === undefined) options[k] = d[k];\n    if (!["ipv4-prefer", "ipv6-prefer", "ipv4", "ipv6", "dual"].includes(options.ipVersion)) options.ipVersion = d.ipVersion;\n    if (!["mips", "mixed", "system", "gvisor"].includes(options.tunStack)) options.tunStack = d.tunStack;\n    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"])\n      if (!(+options[k] > 0)) options[k] = d[k];\n    const strList = (v, fb) => (Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim()))\n      ? v.filter((x) => typeof x === "string" && x.trim()) : fb;\n    dnsServers = (dnsServers && typeof dnsServers === "object") ? dnsServers : {};\n    dnsServers.overseas = strList(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);\n    dnsServers.cnDoh = strList(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);\n    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);\n    regions = (Array.isArray(regions) ? regions : []).filter((r) =>\n      r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() &&\n      Array.isArray(r.kw) && r.kw.some((k) => typeof k === "string" && k.trim()));\n    streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) =>\n      g && typeof g.name === "string" && g.name.trim() && !/[,\\r\\n]/.test(g.name) &&\n      typeof g.url === "string" && /^https?:\\/\\//.test(g.url));\n    aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) =>\n      Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp);\n    aiHardExcludeKw = strList(aiHardExcludeKw, []);\n    aiSoftExcludeKw = strList(aiSoftExcludeKw, []);\n    aiPriorityRegions = strList(aiPriorityRegions, []);\n    infoNodeKeywords = (infoNodeKeywords && typeof infoNodeKeywords === "object") ? infoNodeKeywords : {};\n    infoNodeKeywords.substring = strList(infoNodeKeywords.substring, []);\n    infoNodeKeywords.ambiguous = strList(infoNodeKeywords.ambiguous, []);\n    // \u89C4\u5219\u533A\u5F15\u7528\u7684\u89C4\u5219\u96C6\u7F3A\u5931\u65F6\u81EA\u52A8\u8865\u56DE\uFF0C\u907F\u514D\u5220\u4E86\u63D0\u4F9B\u8005\u5374\u7559\u7740 RULE-SET \u5F15\u7528\u8BA9\u5185\u6838\u62A5\u9519\n    const requiredProviders = [\n      { name: "ADS", type: "geosite", file: "category-ads-all" },\n      { name: "AI", type: "geosite", file: "category-ai-!cn" },\n      { name: "STREAM", type: "geosite", file: "category-media" },\n      { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },\n      { name: "CN_IP", type: "geoip", file: "cn" },\n    ];\n    const seenProvider = new Set();\n    ruleProviders = (Array.isArray(ruleProviders) ? ruleProviders : []).filter((r) => {\n      if (!r || typeof r.name !== "string" || !r.name.trim() || typeof r.file !== "string" || !r.file.trim()) return false;\n      if (seenProvider.has(r.name)) return false;\n      seenProvider.add(r.name);\n      return true;\n    });\n    requiredProviders.forEach((r) => { if (!seenProvider.has(r.name)) ruleProviders.push(r); });\n  }\n\n  // \u56FA\u5B9A\u7B56\u7565\u7EC4\u540D + \u5185\u7F6E\u7B56\u7565\uFF1A\u9884\u5148\u5360\u4F4D\uFF0C\u9632\u6B62\u8282\u70B9\u6539\u540D\u540E\u4E0E\u7EC4\u540D\u649E\u540D\n  const builtinPolicies = ["DIRECT", "REJECT", "PASS"];\n  const fixedGroupNames = [\n    "DNS", "\u{1F30D} \u603B\u51FA\u53E3", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F517} \u94FE\u5F0F\u843D\u5730", "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C", "\u{1F680} \u94FE\u5F0F\u524D\u7F6E",\n    "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F3AC} \u89C6\u9891\u5E7F\u544A", "\u{1F3A5} \u6D41\u5A92\u4F53", ...streamProbeGroups.map((g) => g.name),\n    "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7", "\u{1F916} \u667A\u80FD AI", "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C",\n    "\u{1F310} \u5176\u4ED6\u5730\u533A", "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"\n  ];\n\n  // ================= 1.1 \u81EA\u5B9A\u4E49\u533A\u8F93\u5165\u6821\u9A8C =================\n  // \u4FEE\u590D\uFF1A\u624B\u5199\u57DF\u540D\u5E26\u7A7A\u683C/\u5927\u5199/+./*. \u524D\u7F00\u6216\u5199\u9519\u683C\u5F0F\u65F6\uFF0C\u539F\u6837\u62FC\u8FDB\u89C4\u5219\u4F1A\u8BA9\u5185\u6838\u6574\u4EFD\u914D\u7F6E\u52A0\u8F7D\u5931\u8D25\uFF1B\n  // \u8FD9\u91CC\u7EDF\u4E00\u89C4\u8303\u5316\uFF08\u53BB\u7A7A\u683C\u3001\u8F6C\u5C0F\u5199\u3001\u53BB\u524D\u7F00\uFF09\u5E76\u4E22\u5F03\u975E\u6CD5\u6761\u76EE\u3001\u53BB\u91CD\u3002\n  // \u4FEE\u590D\uFF1A\u540C\u4E00\u57DF\u540D\u540C\u65F6\u51FA\u73B0\u5728\u76F4\u8FDE/\u5206\u6D41\u7EC4\u65F6\u89C4\u5219\u4E0E DNS policy \u4F18\u5148\u7EA7\u4E0D\u4E00\u81F4\uFF0C\n  // \u6309 \u76F4\u8FDE > \u5206\u6D41\u7EC4\uFF08\u6392\u524D\u7EC4\u4F18\u5148\uFF09\u53EA\u4FDD\u7559\u4E00\u5904\u3002\n  // \u4FEE\u590D\uFF1A\u5206\u6D41\u7EC4\u540D\u4E3A\u7A7A\u3001\u542B\u9017\u53F7/\u6362\u884C\u3001\u4E0E\u56FA\u5B9A\u7EC4\u91CD\u540D\u6216\u5F7C\u6B64\u91CD\u540D\u65F6\u4E22\u5F03\u8BE5\u7EC4\uFF0C\u907F\u514D\u751F\u6210\u975E\u6CD5\u89C4\u5219/\u91CD\u540D\u7EC4\u3002\n  const normalizeDomain = (d) => {\n    if (typeof d !== "string") return null;\n    const s = d.trim().toLowerCase().replace(/^(\\+\\.|\\*\\.)/, "").replace(/\\.$/, "");\n    return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(s) ? s : null;\n  };\n  const sanitizeDomains = (list, exclude) => [...new Set(\n    (Array.isArray(list) ? list : []).map(normalizeDomain).filter((d) => d && !exclude.has(d))\n  )];\n  customDirectList = sanitizeDomains(customDirectList, new Set());\n  adWhitelist = sanitizeDomains(adWhitelist, new Set());\n  aiDomainList = sanitizeDomains(aiDomainList, new Set(customDirectList));\n  streamDomainList = sanitizeDomains(streamDomainList, new Set([...customDirectList, ...aiDomainList]));\n  fakeIpWhitelist = sanitizeDomains(fakeIpWhitelist, new Set());\n  dohBlockList = sanitizeDomains(dohBlockList, new Set());\n  stunDomainList = sanitizeDomains(stunDomainList, new Set());\n  {\n    const seenDomains = new Set([...customDirectList, ...aiDomainList]);\n    const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);\n    customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : [])\n      .filter((g) => {\n        if (!g || typeof g.name !== "string") return false;\n        const name = g.name.trim();\n        if (!name || /[,\\r\\n]/.test(name) || seenGroupNames.has(name)) return false;\n        seenGroupNames.add(name);\n        g.name = name;\n        return true;\n      })\n      .map((g) => {\n        const domains = sanitizeDomains(g.domains, seenDomains);\n        domains.forEach((d) => seenDomains.add(d));\n        return { name: g.name, domains };\n      });\n  }\n  fixedGroupNames.push(...customRouteGroups.map((g) => g.name));\n\n  // ================= 2. \u5173\u952E\u8BCD\u5339\u914D\uFF08\u6B63\u5219\u9884\u7F16\u8BD1\u7F13\u5B58 + \u4E09\u5B57\u6BCD\u673A\u573A\u4EE3\u7801\u53D8\u4F53\uFF09 =================\n  // \u4FEE\u590D\uFF1AHKG/TWN/JPN/SGP/USA/DEU/RUS \u7B49\u5E38\u89C1\u547D\u540D\u73B0\u5728\u80FD\u6B63\u786E\u547D\u4E2D\u5730\u533A\n  // \u4FEE\u590D\uFF1ACN2 / CN-2 / CN 2 \u7EDF\u4E00\u89C6\u4E3A\u7EBF\u8DEF\u6807\u7B7E\uFF0C\u4E0D\u5224\u5B9A\u4E3A\u4E2D\u56FD\u8282\u70B9\n  const boundaryPatterns = {\n    us: "us(?:a)?", de: "de(?:u)?", hk: "hk(?:g)?", tw: "tw(?:n)?",\n    jp: "jp(?:n)?", sg: "sg(?:p)?", ru: "ru(?:s)?", cn: "cn(?![- ]?2)", isp: "isp"\n  };\n  const regexCache = new Map();\n  const lowerCache = new Map(); // \u8282\u70B9\u540D\u5C0F\u5199\u7F13\u5B58\uFF0C\u907F\u514D\u540C\u4E00\u540D\u5B57\u88AB\u53CD\u590D toLowerCase\n  const matchKeywords = (name, kws) => kws.some((k) => {\n    const lower = k.toLowerCase();\n    let re = regexCache.get(lower);\n    if (re === undefined) {\n      const b = boundaryPatterns[lower];\n      re = b ? new RegExp("(^|[^a-z])" + b + "($|[^a-z])", "i") : null;\n      regexCache.set(lower, re);\n    }\n    if (re) return re.test(name);\n    let nameLower = lowerCache.get(name);\n    if (nameLower === undefined) { nameLower = name.toLowerCase(); lowerCache.set(name, nameLower); }\n    return nameLower.includes(lower);\n  });\n\n  // ================= 3. \u8282\u70B9\u6E05\u6D17 =================\n  const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];\n  const infoSubstring = infoNodeKeywords.substring;\n  const infoAmbiguous = infoNodeKeywords.ambiguous;\n  const isInfoNode = (name) => {\n    const lower = name.toLowerCase();\n    if (infoSubstring.some((k) => lower.includes(k))) return true;\n    const trimmed = name.trim();\n    // \u4FEE\u590D\uFF1A\u6B67\u4E49\u8BCD\u5728\u5F00\u5934\u65F6\u8981\u6C42\u7D27\u8DDF\u5206\u9694\u7B26\uFF0C\u907F\u514D"\u6545\u969C\u8F6C\u79FB-\u7F8E\u56FD"\u8FD9\u7C7B\u6B63\u5E38\u8282\u70B9\u88AB\u8BEF\u6740\n    return infoAmbiguous.some((k) =>\n      trimmed === k ||\n      (trimmed.startsWith(k) && "\uFF1A: \\t-|/\xB7\u3010[\uFF08(".includes(trimmed[k.length])) ||\n      name.includes(k + "\uFF1A") || name.includes(k + ":")\n    );\n  };\n  // \u4FEE\u590D\uFF1A\u65E0 type \u7684\u6761\u76EE\u4E0D\u662F\u5408\u6CD5\u8282\u70B9\uFF0C\u7559\u7740\u4F1A\u8BA9\u5185\u6838\u6574\u4EFD\u914D\u7F6E\u52A0\u8F7D\u5931\u8D25\uFF0C\u76F4\u63A5\u8FC7\u6EE4\n  const validProxies = rawProxies.filter(\n    (p) => p && typeof p.name === "string" && p.name.trim() &&\n      typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)\n  );\n\n  // \u4FEE\u590D\uFF1A\u5DF2\u5E26 [type] \u6807\u7B7E\u65F6\u4E0D\u91CD\u590D\u8FFD\u52A0\uFF0C\u811A\u672C\u91CD\u590D\u6267\u884C\u4FDD\u6301\u5E42\u7B49\n  const tagProtocol = (p) =>\n    (p.type && !p.name.endsWith(`[${p.type}]`)) ? `${p.name} [${p.type}]` : p.name;\n  const relayNodes = [], normalNodes = [], existingTransit = [];\n  const usedNames = new Set([...builtinPolicies, ...fixedGroupNames, ...regions.flatMap((r) => [r.group, r.speed])]);\n  const makeUnique = (n) => {\n    if (!usedNames.has(n)) { usedNames.add(n); return n; }\n    let i = 2;\n    while (usedNames.has(n + " #" + i)) i++;\n    const final = n + " #" + i;\n    usedNames.add(final);\n    return final;\n  };\n\n  const relayMarker = /\u94FE\u5F0F\u4EE3\u7406|\u94FE\u5F0F\u843D\u5730/;\n  const renameMap = new Map(); // \u65E7\u540D -> \u65B0\u540D\uFF0C\u7528\u4E8E\u4FEE\u6B63\u8BA2\u9605\u539F\u6709\u7684 dialer-proxy \u5F15\u7528\n  // \u4FEE\u590D\uFF1A\u591A\u4E2A\u8282\u70B9\u540C\u65E7\u540D\u65F6\u5F15\u7528\u672C\u8EAB\u6709\u6B67\u4E49\uFF0C\u4E0D\u767B\u8BB0\u6620\u5C04\uFF0Cdialer \u56DE\u9000\u7EDF\u4E00\u524D\u7F6E\u7EC4\n  const oldNameCount = new Map();\n  validProxies.forEach((p) => oldNameCount.set(p.name, (oldNameCount.get(p.name) || 0) + 1));\n  validProxies.forEach((p) => {\n    p["ip-version"] = options.ipVersion; // \u8282\u70B9\u8FDE\u63A5 IP \u7248\u672C\uFF0C\u9876\u90E8 options \u53EF\u8C03\n    if (p["udp"] === undefined) p["udp"] = true;\n    const oldName = p.name;\n    p.name = p.name.trim();\n    // \u811A\u672C\u91CD\u590D\u6267\u884C\u65F6\uFF0C\u5DF2\u751F\u6210\u7684\u4E2D\u8F6C\u514B\u9686\u539F\u6837\u4FDD\u7559\uFF0C\u4E0D\u5F53\u843D\u5730\u8282\u70B9\u91CD\u547D\u540D\u3001\u4E5F\u4E0D\u518D\u514B\u9686\n    if (p.name.startsWith("\u{1F500} \u4E2D\u8F6C - ") && p["dialer-proxy"]) {\n      p.name = makeUnique(p.name);\n      existingTransit.push(p.name);\n      if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);\n      return;\n    }\n    const isRelayByName = relayMarker.test(p.name);\n    if (isRelayByName || p["dialer-proxy"]) {\n      let cleanName = p.name;\n      ["\u94FE\u5F0F\u4EE3\u7406 - ", "\u94FE\u5F0F\u843D\u5730 - ", "\u843D\u5730 - "].forEach((pre) => {\n        if (cleanName.includes(pre)) cleanName = cleanName.split(pre).pop();\n      });\n      cleanName = cleanName.replace("\u624B\u52A8\u8282\u70B9 - ", "");\n      p.name = makeUnique("\u{1F517} \u94FE\u5F0F\u843D\u5730 - " + tagProtocol({ ...p, name: cleanName.trim() }));\n      if (!isRelayByName && p["dialer-proxy"]) {\n        // \u4FEE\u590D\uFF1A\u8BA2\u9605\u81EA\u5E26 dialer-proxy \u7684\u8282\u70B9\u4FDD\u7559\u539F\u94FE\u5F0F\u8BED\u4E49\uFF0C\u6539\u540D\u540E\u518D\u91CD\u6620\u5C04\n        p._originalDialer = p["dialer-proxy"];\n      } else {\n        // \u843D\u5730\u7ECF\u4E2D\u8F6C\u7EC4\u62E8\u53F7\uFF1A\u4E2D\u8F6C\u7EC4\u9ED8\u8BA4\u9009\u300C\u{1F680} \u94FE\u5F0F\u524D\u7F6E\u300D\u5373\u8DF3\u8FC7\u4E2D\u8F6C\uFF08\u524D\u7F6E\u2192\u843D\u5730\uFF09\uFF0C\n        // \u9700\u8981\u65F6\u5728\u4E2D\u8F6C\u7EC4\u9009\u4E00\u4E2A\u8282\u70B9\uFF0C\u94FE\u8DEF\u53D8\u524D\u7F6E\u2192\u4E2D\u8F6C\u2192\u843D\u5730\n        p["dialer-proxy"] = "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";\n      }\n      relayNodes.push(p.name);\n    } else {\n      p.name = makeUnique(tagProtocol(p));\n      normalNodes.push(p.name);\n    }\n    if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);\n  });\n  // \u7B2C\u4E8C\u904D\uFF1A\u628A\u539F\u6709 dialer-proxy \u6307\u5411\u91CD\u6620\u5C04\u5230\u6539\u540D\u540E\u7684\u8282\u70B9\n  // \u76EE\u6807\u7F3A\u5931 / \u6307\u5411\u81EA\u8EAB / \u6307\u5411\u53E6\u4E00\u4E2A\u94FE\u5F0F\u8282\u70B9\uFF08\u53EF\u80FD\u6210\u73AF\uFF09\u65F6\uFF0C\u56DE\u9000\u5230\u7EDF\u4E00\u524D\u7F6E\u7EC4\n  const relaySet = new Set(relayNodes);\n  validProxies.forEach((p) => {\n    if (p._originalDialer !== undefined) {\n      const mapped = renameMap.get(p._originalDialer);\n      // \u4FEE\u590D\uFF1A\u8BA2\u9605\u663E\u5F0F\u5199 dialer-proxy: DIRECT \u65F6\u4FDD\u7559\u539F\u8BED\u4E49\uFF0C\u4E0D\u6539\u6210\u7EDF\u4E00\u524D\u7F6E\n      p["dialer-proxy"] = p._originalDialer === "DIRECT" ? "DIRECT"\n        : (mapped && mapped !== p.name && !relaySet.has(mapped)) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";\n      delete p._originalDialer;\n    }\n  });\n  // \u4E2D\u8F6C\u514B\u9686\uFF1A\u6BCF\u4E2A\u666E\u901A\u8282\u70B9\u514B\u9686\u4E00\u4EFD\u5E76\u7ECF\u524D\u7F6E\u7EC4\u62E8\u53F7\uFF0C\u4F9B\u300C\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C\u300D\u7EC4\u9009\u62E9\uFF1B\n  // \u539F\u8282\u70B9\u4E0D\u53D7\u5F71\u54CD\uFF0C\u5E73\u65F6\u4ECD\u53EF\u5355\u72EC\u76F4\u8FDE\u4F7F\u7528\u3002\u65E0\u843D\u5730\u8282\u70B9\u65F6\u4E0D\u751F\u6210\uFF0C\u907F\u514D\u8282\u70B9\u5217\u8868\u7FFB\u500D\u3002\n  const transitNodes = [...existingTransit];\n  if (relayNodes.length) {\n    const byName = new Map(validProxies.map((p) => [p.name, p]));\n    normalNodes.forEach((name) => {\n      if (existingTransit.includes("\u{1F500} \u4E2D\u8F6C - " + name)) return;\n      const src = byName.get(name);\n      if (!src) return;\n      const clone = { ...src, name: makeUnique("\u{1F500} \u4E2D\u8F6C - " + name), "dialer-proxy": "\u{1F680} \u94FE\u5F0F\u524D\u7F6E" };\n      delete clone._originalDialer;\n      transitNodes.push(clone.name);\n      validProxies.push(clone);\n    });\n  }\n  config.proxies = validProxies;\n\n  const allNormal = normalNodes.length ? normalNodes : ["DIRECT"];\n  const hasRelay = relayNodes.length > 0;\n  // UDP \u7CFB\u8282\u70B9\u68C0\u6D4B\uFF1AHysteria/Hysteria2/TUIC \u670D\u52A1\u5668\u76D1\u542C UDP\uFF08\u5E38\u89C1 UDP 443\uFF09\uFF0C\n  // \u8BA2\u9605\u91CC\u5B58\u5728\u8FD9\u7C7B\u8282\u70B9\u65F6\u81EA\u52A8\u8DF3\u8FC7 QUIC \u62E6\u622A\u89C4\u5219\uFF0C\u907F\u514D\u65AD\u8282\u70B9\n  const hasUdpNodes = validProxies.some((p) => ["hysteria", "hysteria2", "tuic"].includes(String(p.type || "").toLowerCase()));\n\n  // ================= 4. \u5730\u533A\u5206\u7EC4 =================\n  const generalTestUrl = options.generalTestUrl;\n  const aiTestUrl = options.aiTestUrl;\n  const builtinSet = new Set(builtinPolicies);\n  // \u7EC4\u5185\u6210\u5458\u53BB\u91CD\uFF08\u7A7A\u8BA2\u9605\u65F6 allNormal \u7684 DIRECT \u4E0E\u663E\u5F0F DIRECT \u4F1A\u91CD\u590D\uFF0C\u91CD\u590D\u6210\u5458\u53EF\u80FD\u8BA9\u5185\u6838\u62A5\u9519\uFF09\n  const dedupe = (arr) => [...new Set(arr)];\n  const createSelectGroup = (name, proxies) => ({ name, type: "select", proxies: dedupe(proxies), "interrupt-exist-connections": false });\n  // \u6D4B\u901F\u95F4\u9694/lazy \u7531\u9876\u90E8 options \u63A7\u5236\uFF08\u7701\u7535\uFF09\uFF1Bexpected-status \u663E\u5F0F\u58F0\u660E\uFF0C\u6D88\u9664\u5185\u6838\u7248\u672C\u9ED8\u8BA4\u503C\u5DEE\u5F02\n  const createTestGroup = (name, type, proxies, hidden = false, customUrl = generalTestUrl, extra = {}) => {\n    proxies = dedupe(proxies);\n    if (!proxies.length) proxies = ["DIRECT"]; // \u7A7A\u6210\u5458\u7EC4\u4F1A\u8BA9\u5185\u6838\u62A5\u9519\uFF0C\u515C\u5E95 DIRECT\n    // \u4FEE\u590D\uFF1A\u6210\u5458\u53EA\u5269\u5185\u7F6E\u7B56\u7565\uFF08\u7A7A\u8BA2\u9605\u515C\u5E95 DIRECT\uFF09\u65F6\u964D\u7EA7\u4E3A select\uFF0C\u907F\u514D\u5185\u6838\u5BF9\u7EAF\u5185\u7F6E\u7B56\u7565\u6D4B\u901F\u7EC4\u62A5\u9519\n    if (proxies.every((p) => builtinSet.has(p))) {\n      return { name, type: "select", proxies, hidden, "interrupt-exist-connections": false };\n    }\n    return {\n      name, type, proxies, hidden, url: customUrl, interval: options.healthInterval, lazy: options.healthLazy,\n      "expected-status": "200-299",\n      ...(type === "url-test" ? { tolerance: options.urlTestTolerance } : {}),\n      "interrupt-exist-connections": false,\n      ...extra\n    };\n  };\n\n  const activeRegionGroups = [], regionGroupObjects = [], allKnownKw = [];\n  // \u4FEE\u590D\uFF1A\u65E0\u666E\u901A\u8282\u70B9\u65F6 allNormal \u662F DIRECT \u515C\u5E95\uFF0C\u4E0D\u518D\u751F\u6210\u53EA\u542B DIRECT \u7684\u5730\u533A/\u5176\u4ED6\u7EC4\n  const hasNormalNodes = normalNodes.length > 0;\n  regions.forEach(({ group, speed, kw }) => {\n    allKnownKw.push(...kw);\n    const matched = hasNormalNodes ? allNormal.filter((n) => matchKeywords(n, kw)) : [];\n    if (matched.length) {\n      activeRegionGroups.push(group);\n      regionGroupObjects.push(createSelectGroup(group, [speed, ...matched]));\n      regionGroupObjects.push(createTestGroup(speed, "url-test", matched, true));\n    }\n  });\n  const otherNodes = hasNormalNodes ? allNormal.filter((n) => !matchKeywords(n, allKnownKw)) : [];\n  if (otherNodes.length) {\n    activeRegionGroups.push("\u{1F310} \u5176\u4ED6\u5730\u533A");\n    regionGroupObjects.push(createSelectGroup("\u{1F310} \u5176\u4ED6\u5730\u533A", ["\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F", ...otherNodes]));\n    regionGroupObjects.push(createTestGroup("\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F", "url-test", otherNodes, true));\n  }\n\n  // ================= 5. AI \u8D28\u91CF\u6C60 =================\n  // AI \u8D28\u91CF\u8BC4\u5206\uFF1A\u8986\u5199\u9636\u6BB5\u65E0\u6CD5\u9010\u8282\u70B9\u5B9E\u6D4B\u843D\u5730 IP\uFF08\u9700 Sub-Store+HTTP-META \u5728\u8BA2\u9605\u5C42\u68C0\u6D4B\u6253\u6807\uFF09\uFF0C\n  // \u8FD9\u91CC\u7528\u540D\u5B57 + \u670D\u52A1\u5668\u57DF\u540D\u53CC\u4FE1\u53F7\u4F30\u7B97\uFF1A\u9759\u6001\u4F4F\u5B85 > \u5BB6\u5BBD/\u661F\u94FE > \u8FD0\u8425\u5546\u57DF\u540D > \u539F\u751F > \u4E13\u7EBF > \u666E\u901A > \u673A\u623F/\u5E7F\u64AD\u3002\n  // \u670D\u52A1\u5668\u57DF\u540D\u662F\u540D\u5B57\u4E4B\u5916\u7684\u771F\u5B9E\u4FE1\u53F7\uFF1Acomcast/softbank/hinet \u7B49\u8FD0\u8425\u5546\u57DF\u540D\u591A\u4E3A\u5BB6\u5BBD\u843D\u5730\uFF0C\n  // vultr/hetzner/dmit \u7B49\u673A\u623F\u5546\u5BB6\u57DF\u540D\u57FA\u672C\u662F\u6570\u636E\u4E2D\u5FC3 IP\u3002\n  const aiServerByName = new Map(validProxies.map((p) => [p.name, String(p.server || "")]));\n  const aiQualityScore = (name) => {\n    const haystack = name + " " + (aiServerByName.get(name) || "");\n    let score = 0;\n    for (const [points, re] of aiScoreRules) if (re.test(haystack)) score += points;\n    return score;\n  };\n  // \u5730\u533A AI \u53CB\u597D\u5EA6\u6392\u5E8F\uFF1A\u76F4\u63A5\u590D\u7528 regions \u7684\u5173\u952E\u8BCD\uFF0C\u4E0D\u518D\u91CD\u590D\u7EF4\u62A4\u4E00\u4EFD\u7F8E\u56FD\u5217\u8868\n  const regionKw = (g) => (regions.find((r) => r.group.includes(g)) || { kw: [] }).kw;\n  const aiPriorityOrder = aiPriorityRegions.map(regionKw).filter((kws) => kws.length);\n  const getAiRank = (name) => {\n    const idx = aiPriorityOrder.findIndex((kws) => matchKeywords(name, kws));\n    return idx === -1 ? 99 : idx;\n  };\n  // \u6392\u5E8F\uFF1A\u8D28\u91CF\u5206\u964D\u5E8F > \u5730\u533A\u53CB\u597D\u5EA6 > \u540D\u5B57\uFF08\u786E\u5B9A\u6027\uFF09\uFF0C\u9884\u8BA1\u7B97\u907F\u514D\u6BD4\u8F83\u5668\u91CC\u53CD\u590D\u5339\u914D\n  const byQuality = (arr) => {\n    const scores = new Map(arr.map((n) => [n, aiQualityScore(n)]));\n    const ranks = new Map(arr.map((n) => [n, getAiRank(n)]));\n    return [...arr].sort((a, b) =>\n      scores.get(b) - scores.get(a) || ranks.get(a) - ranks.get(b) || a.localeCompare(b));\n  };\n  // \u53F0\u6E7E\u8C41\u514D\uFF1A\u542B \u53F0\u6E7E/TW/Taiwan \u7684\u8282\u70B9\u4E0D\u56E0 "\u4E2D\u56FD"/"CN"/"China" \u88AB\u8BEF\u6392\u9664\uFF0C\n  // \u4F46\u4FEE\u590D\uFF1A\u540C\u65F6\u542B\u9999\u6E2F/\u6FB3\u95E8/\u4FC4\u7F57\u65AF\u7684\u8282\u70B9\u4ECD\u6392\u9664\uFF08\u5982"\u53F0\u6E7E TW \u9999\u6E2F\u4E2D\u8F6C"\uFF09\n  const taiwanKw = ["\u53F0\u6E7E", "TW", "Taiwan", "Taipei"];\n  // \u5019\u9009\u542B\u94FE\u5F0F\u843D\u5730\u8282\u70B9\uFF1A\u5BB6\u5BBD/\u539F\u751F\u843D\u5730\u6B63\u662F AI \u6700\u60F3\u8981\u7684\u51FA\u53E3\uFF0C\u81EA\u52A8\u964D\u7EA7\u5E94\u80FD\u9009\u4E2D\n  const aiCandidateNodes = [...relayNodes, ...allNormal].filter((n) => {\n    if (matchKeywords(n, aiHardExcludeKw)) return false;\n    if (matchKeywords(n, taiwanKw)) return true;\n    return !matchKeywords(n, aiSoftExcludeKw);\n  });\n  const aiPool = aiCandidateNodes.length ? aiCandidateNodes : [...relayNodes, ...allNormal];\n  // \u5355\u6C60\u8D28\u91CF\u5E8F\uFF1A\u5168\u90E8 AI \u5019\u9009\u6309\u8D28\u91CF\u5206\u6392\u5E8F\uFF08\u5BB6\u5BBD/\u8FD0\u8425\u5546 > \u539F\u751F/\u4E13\u7EBF > \u666E\u901A/\u673A\u623F\uFF09\uFF0C\n  // \u4E00\u4E2A\u9690\u85CF fallback \u7EC4\u6309\u5E8F\u63A2\u6D4B AI \u7AEF\u70B9\uFF0C\u9009\u7B2C\u4E00\u4E2A\u80FD\u901A\u8FC7\u7684\u6700\u9AD8\u8D28\u91CF\u8282\u70B9\uFF0C\n  // \u63A2\u6D4B\u88AB\u62D2\uFF08403 \u7B49\uFF09\u81EA\u52A8\u8DF3\u8FC7\uFF1B\u65E0\u5BB6\u5BBD\u65F6\u81EA\u7136\u964D\u7EA7\u5230\u6C60\u4E2D\u8D28\u91CF\u6700\u9AD8\u7684\u53EF\u7528 IP\u3002\n  // \u76F8\u6BD4 url-test \u9009\u6700\u5FEB\uFF0C\u51FA\u53E3 IP \u66F4\u7A33\u5B9A\uFF0C\u4E0D\u6613\u89E6\u53D1 AI \u98CE\u63A7\u3002\n  // lazy:true \u4EC5 AI \u7EC4\u6709\u6D41\u91CF\u65F6\u63A2\u6D4B\uFF0C\u95F2\u7F6E\u4E0D\u5524\u9192\u5C04\u9891\uFF0C\u624B\u673A\u7701\u7535\uFF1B\u95F4\u9694 900s\u3002\n  // \u754C\u9762\u4E0A\u53EA\u663E\u793A\u300C\u{1F916} \u667A\u80FD AI\u300D\u4E00\u4E2A\u7EC4\uFF0C\u81EA\u52A8\u964D\u7EA7\u7EC4\u9690\u85CF\u3002\n  const aiCascadeName = "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7";\n  const aiCascadeGroup = createTestGroup(\n    aiCascadeName, "fallback", byQuality(aiPool), true, aiTestUrl,\n    { "max-failed-times": 3, interval: options.healthInterval, lazy: options.healthLazy }\n  );\n\n  \n  // ================= 6. \u5168\u5C40\uFF1A\u4F4E\u5F00\u9500\u4F18\u5148 =================\n  config["mode"] = "rule";\n  config["log-level"] = "warning";\n  config["ipv6"] = options.ipv6;\n  config["tcp-concurrent"] = options.tcpConcurrent;\n  config["unified-delay"] = true;\n  config["find-process-mode"] = "off";\n  config["global-client-fingerprint"] = "chrome";\n  // \u5B89\u5168\u4FEE\u590D\uFF1A\u8BA2\u9605\u81EA\u5E26\u7684 allow-lan/bind-address \u4F1A\u628A\u4EE3\u7406\u7AEF\u53E3\u65E0\u9274\u6743\u66B4\u9732\u7ED9\u5C40\u57DF\u7F51\uFF0C\u5F3A\u5236\u5173\u95ED\n  // \uFF08\u5BA2\u6237\u7AEF UI \u91CC\u624B\u52A8\u5F00\u542F\u7684\u5C40\u57DF\u7F51\u5171\u4EAB\u7531\u5BA2\u6237\u7AEF\u5728\u8986\u5199\u540E\u53E6\u884C\u8BBE\u7F6E\uFF0C\u4E0D\u53D7\u5F71\u54CD\uFF09\n  config["allow-lan"] = false;\n  delete config["bind-address"];\n  // \u5B89\u5168\u4FEE\u590D\uFF1Aexternal-controller \u53EA\u4FDD\u7559\u73AF\u56DE\u5730\u5740\uFF1B\u901A\u914D/LAN IP/\u975E\u6CD5\u503C\u4E00\u5F8B\u9501\u5B9A 127.0.0.1 \u5E76\u5C3D\u91CF\u4FDD\u7559\u539F\u7AEF\u53E3\n  {\n    const ec = typeof config["external-controller"] === "string" ? config["external-controller"].trim() : "";\n    const m = ec.match(/^(?:\\[([^\\]]+)\\]|([^:]*))(?::(\\d{1,5}))?$/);\n    const host = m ? (m[1] || m[2] || "") : "";\n    const port = m && m[3] && +m[3] >= 1 && +m[3] <= 65535 ? m[3] : "9090";\n    if (!["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase())) {\n      config["external-controller"] = "127.0.0.1:" + port;\n    }\n    // \u8BA2\u9605\u81EA\u5E26\u7684 TLS \u63A7\u5236\u5668\u540C\u7406\uFF1A\u975E\u73AF\u56DE\u76F4\u63A5\u79FB\u9664\uFF0C\u907F\u514D\u7ED5\u8FC7\u4E0A\u9762\u7684\u9501\u5B9A\n    const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";\n    if (ect && !/^(127\\.0\\.0\\.1|localhost|\\[::1\\])(:\\d{1,5})?$/.test(ect)) {\n      delete config["external-controller-tls"];\n    }\n  }\n  config["profile"] = Object.assign({}, config.profile, { "store-selected": true, "store-fake-ip": true });\n  config["tun"] = Object.assign({}, config.tun, {\n    enable: true,\n    stack: options.tunStack,\n    mtu: options.tunMtu,\n    "auto-route": true,\n    "auto-redirect": true, // \u4EC5 Linux/OpenWrt \u751F\u6548\uFF0C\u5176\u4ED6\u5E73\u53F0\u5FFD\u7565\n    "auto-detect-interface": true,\n    "strict-route": true,\n    "dns-hijack": ["any:53", "tcp://any:53"],\n    // \u5B8C\u5168\u9525\u5F62 NAT\uFF0C\u6E38\u620F\u8054\u673A/\u8BED\u97F3/P2P \u6253\u6D1E\u53CB\u597D\n    "endpoint-independent-nat": true,\n    "inet4-address": ["172.19.0.1/30"],\n    ...(options.ipv6 ? { "inet6-address": ["fdfe:dcba:9876::1/126"] } : {}),\n    "route-address": options.ipv6\n      ? ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"]\n      : ["0.0.0.0/1", "128.0.0.0/1"]\n  });\n  if (!options.ipv6) delete config["tun"]["inet6-address"];\n  const geoxBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/";\n  config["geox-url"] = {\n    geoip: geoxBase + "geoip.dat",\n    geosite: geoxBase + "geosite.dat",\n    mmdb: geoxBase + "country.mmdb"\n  };\n  config["geo-auto-update"] = true;\n  config["geo-update-interval"] = options.geoUpdateInterval;\n  config["sniffer"] = {\n    enable: true, "force-dns-mapping": false, "parse-pure-ip": true, "override-destination": false,\n    // \u5F00\u542F HTTP/TLS \u55C5\u63A2\u63D0\u53D6\u57DF\u540D\u4F9B\u89C4\u5219\u5339\u914D\uFF0C\u76EE\u6807 IP \u4EA4\u7531\u9876\u5C42 override-destination: false \u7EDF\u4E00\u4FDD\u62A4\n    sniff: {\n      TLS: { ports: [443, 8443] }, HTTP: { ports: [80, "8080-8880"] },\n      // \u6709 UDP \u7CFB\u8282\u70B9\u65F6 QUIC \u4E0D\u62E6\u622A\uFF0C\u55C5\u63A2 QUIC \u57DF\u540D\u4F9B\u89C4\u5219\u5339\u914D\uFF1B\u65E0 UDP \u8282\u70B9\u65F6 QUIC \u5DF2\u88AB\u89C4\u5219\u4E22\u5F03\u65E0\u9700\u55C5\u63A2\n      ...(hasUdpNodes ? { QUIC: { ports: [443] } } : {})\n    },\n    "skip-domain": [...fakeIpWhitelist.map((d) => "+." + d), ...customDirectList.map((d) => "+." + d)],\n    "skip-dst-address": [\n      "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",\n      "169.254.0.0/16", "100.64.0.0/10",\n      "0.0.0.0/8",\n      "224.0.0.0/4",\n      "::1/128", "fc00::/7", "fe80::/10",\n      "ff00::/8"\n    ]\n  };\n\n  // ================= 7. DNS =================\n  // DoH \u672B\u5C3E "#DNS" \u8868\u793A\u901A\u8FC7\u4E0B\u65B9\u7B56\u7565\u7EC4 "DNS" \u53D1\u8D77\u67E5\u8BE2\uFF0C\u4E0D\u53EF\u5220\u9664\u8BE5\u7EC4\uFF1B\u670D\u52A1\u5668\u540D\u5355\u5728\u9876\u90E8 dnsServers\n  const dnsGoogle = dnsServers.overseas[0] + "#DNS";\n  const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";\n  const cnDns = dnsServers.bootstrap;\n  const cnDoh = dnsServers.cnDoh;\n  config["dns"] = {\n    enable: true, ipv6: options.ipv6,\n    "prefer-h3": false,\n    "cache-algorithm": "arc",\n    "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",\n    // \u4FEE\u590D\uFF1Aipv6 \u5DF2\u5F00\u542F\u4F46\u672A\u8BBE fake-ip-range6 \u65F6 AAAA \u4E0D\u8D70 fake-ip \u6620\u5C04\uFF0C\u8865\u4E0A\u4E0E TUN inet6 \u540C\u6BB5\u7684\u8303\u56F4\n    ...(options.ipv6 ? { "fake-ip-range6": "fdfe:dcba:9876::1/64" } : {}),\n    "fake-ip-filter-mode": "blacklist",\n    "fake-ip-filter": [\n      "geosite:private", "geosite:category-ntp", "*.lan", "*.local", "localhost",\n      "*.arpa", "*.cn", "geosite:cn", ...fakeIpWhitelist.map((d) => "+." + d),\n      ...customDirectList.map((d) => "+." + d)\n    ],\n    "use-hosts": true, "use-system-hosts": true, "respect-rules": true,\n    "default-nameserver": cnDns,\n    // \u5B89\u5168\u4F18\u5316\uFF1A\u8282\u70B9\u57DF\u540D\u89E3\u6790\u53EA\u8D70\u52A0\u5BC6 DoH\uFF08\u542B IP \u5F62\u5F0F\u515C\u5E95\uFF09\uFF0C\u53BB\u6389\u660E\u6587 53 \u515C\u5E95\u9632\u8282\u70B9\u57DF\u540D\u6CC4\u9732\u7ED9\u8FD0\u8425\u5546\n    "proxy-server-nameserver": cnDoh,\n    // \u5B89\u5168\u4FEE\u590D\uFF1A\u76F4\u8FDE\u51FA\u53E3\u89E3\u6790\u4E5F\u7528\u52A0\u5BC6 DoH\uFF0C\u4E0D\u518D\u6709\u660E\u6587\u67E5\u8BE2\uFF1B\n    // follow-policy \u4FDD\u6301 true\uFF1A\u547D\u4E2D\u4E0B\u65B9 policy \u7684\u57DF\u540D\u4F18\u5148\u6309 policy \u89E3\u6790\n    "direct-nameserver": cnDoh,\n    "direct-nameserver-follow-policy": true,\n    nameserver: [dnsGoogle, dnsCloudflare],\n    "nameserver-policy": {\n      // \u5B89\u5168\u4FEE\u590D\uFF1A\u79C1\u6709/\u5185\u7F51\u57DF\u540D\u8D70\u7CFB\u7EDF\u89E3\u6790\uFF0C\u4E0D\u518D\u53D1\u7ED9\u516C\u7F51 DoH \u6CC4\u9732\u5185\u7F51\u547D\u540D\n      "geosite:private": ["system"],\n      "geosite:cn": cnDoh,\n      ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),\n      // \u81EA\u5B9A\u4E49\u5206\u6D41\u57DF\u540D\u56FA\u5B9A\u8D70\u5883\u5916 DoH\uFF08\u7ECF\u4EE3\u7406\u3001\u52A0\u5BC6\uFF09\u2014\u2014\n      // \u5373\u4F7F\u628A\u67D0\u4E2A\u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u5207\u5230 DIRECT\uFF0C\u89E3\u6790\u4E5F\u4E0D\u4F1A\u843D\u5230\u56FD\u5185 DNS\uFF08\u9632\u6CC4\u9732/\u9632\u6C61\u67D3\uFF09\n      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),\n      // AI \u57DF\u540D\u56FA\u5B9A\u8D70\u5883\u5916 DoH\uFF0C\u9632\u6C61\u67D3\u4E14\u4E0E AI \u51FA\u53E3\u4E00\u81F4\n      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),\n      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),\n      "+.googleapis.com": [dnsGoogle, dnsCloudflare],\n      "+.gstatic.com": [dnsGoogle, dnsCloudflare],\n      // "+.netflix.com": ["5.5.5.5#\u{1F30D} \u603B\u51FA\u53E3"],\n      // "+.nflxvideo.net": ["5.5.5.5#\u{1F30D} \u603B\u51FA\u53E3"],\n      // "+.nflximg.net": ["5.5.5.5#\u{1F30D} \u603B\u51FA\u53E3"],\n      // "+.nflxext.com": ["5.5.5.5#\u{1F30D} \u603B\u51FA\u53E3"],\n    }\n  };\n\n  // ================= 8. \u7B56\u7565\u7EC4 =================\n  const aiRegionGroups = activeRegionGroups.filter((g) => !g.includes("\u9999\u6E2F"));\n  const relayEntry = hasRelay ? ["\u{1F517} \u94FE\u5F0F\u843D\u5730"] : [];\n  const aiSelectList = [\n    aiCascadeName, "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...aiRegionGroups,\n    ...(aiCandidateNodes.length ? aiCandidateNodes : allNormal)\n  ];\n  const appSelectList = ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, ...allNormal, "DIRECT"];\n  const relayGroups = hasRelay ? [\n    createSelectGroup("\u{1F517} \u94FE\u5F0F\u843D\u5730", relayNodes),\n    // \u4E2D\u8F6C\u7EC4\u9ED8\u8BA4\u9009\u524D\u7F6E\u7EC4=\u4E0D\u8D70\u4E2D\u8F6C\uFF1B\u9009\u514B\u9686\u8282\u70B9\u5219\u524D\u7F6E\u2192\u4E2D\u8F6C\u2192\u843D\u5730\n    createSelectGroup("\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C", ["\u{1F680} \u94FE\u5F0F\u524D\u7F6E", ...transitNodes]),\n    createSelectGroup("\u{1F680} \u94FE\u5F0F\u524D\u7F6E", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", ...activeRegionGroups, ...normalNodes, "DIRECT"])\n  ] : [];\n  config["proxy-groups"] = [\n    // \u5B89\u5168\u4FEE\u590D\uFF1ADNS \u7EC4\u7531\u9690\u85CF url-test \u6539\u4E3A\u53EF\u89C1 select\uFF0C\u9ED8\u8BA4\u8DDF\u968F\u81EA\u52A8\u9009\u62E9\uFF1B\n    // \u624B\u52A8\u628A\u603B\u51FA\u53E3\u5207\u5230\u67D0\u5730\u533A\u65F6\uFF0C\u53EF\u628A DNS \u7EC4\u4E5F\u5207\u5230\u540C\u4E00\u5730\u533A\uFF0C\u4FDD\u8BC1 DNS \u51FA\u53E3\u4E0E\u6D4F\u89C8\u51FA\u53E3\u4E00\u81F4\n    // \u4FEE\u590D\uFF1ADNS \u7EC4\u8865 DIRECT \u515C\u5E95\u9009\u9879\uFF08\u9ED8\u8BA4\u4ECD\u8DDF\u968F\u81EA\u52A8\u9009\u62E9\uFF09\uFF0C\u8282\u70B9\u5168\u6302\u65F6\u53EF\u624B\u52A8\u5207\u76F4\u8FDE DoH \u6062\u590D\u89E3\u6790\n    createSelectGroup("DNS", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", ...activeRegionGroups, ...allNormal, "DIRECT"]),\n    createSelectGroup("\u{1F30D} \u603B\u51FA\u53E3", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, "DIRECT"]),\n    createSelectGroup("\u{1F44B} \u624B\u52A8\u5207\u6362", [...relayEntry, ...allNormal]),\n    ...relayGroups,\n    // \u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\uFF1A\u6309\u914D\u7F6E\u6570\u7EC4\u81EA\u52A8\u751F\u6210\u3001\u5E38\u9A7B\u663E\u793A\uFF1B\u9ED8\u8BA4\u8DDF\u968F\u603B\u51FA\u53E3\uFF0C\n    // \u6BCF\u7EC4\u53EF\u72EC\u7ACB\u5207\u6210 \u81EA\u52A8/\u6545\u969C\u8F6C\u79FB/\u624B\u52A8/\u94FE\u5F0F\u843D\u5730/\u5730\u533A/\u5355\u4E2A\u8282\u70B9/\u76F4\u8FDE\uFF1B\u57DF\u540D\u5217\u8868\u4E3A\u7A7A\u7684\u7EC4\u4E0D\u63A5\u7BA1\u4EFB\u4F55\u6D41\u91CF\n    ...customRouteGroups.map((g) =>\n      createSelectGroup(g.name, ["\u{1F30D} \u603B\u51FA\u53E3", "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, ...allNormal, "DIRECT"])\n    ),\n    createTestGroup("\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "url-test", allNormal, false),\n    createTestGroup("\u{1F52F} \u6545\u969C\u8F6C\u79FB", "fallback", allNormal, false),\n    // \u4FEE\u590D\uFF1A\u9ED8\u8BA4 REJECT\uFF0C\u5E7F\u544A\u62E6\u622A\u5F00\u7BB1\u5373\u7528\uFF1B\u60F3\u653E\u884C\u5E7F\u544A\u53EF\u624B\u52A8\u5207 DIRECT\n    createSelectGroup("\u{1F3AC} \u89C6\u9891\u5E7F\u544A", ["REJECT", "DIRECT"]),\n    // \u6D41\u5A92\u4F53\u89E3\u9501\u63A2\u6D4B\uFF08\u7701\u7535\u7248\uFF09\uFF1A\u9690\u85CF url-test \u7EC4\uFF0Clazy \u4EC5\u770B\u89C6\u9891\u65F6\u63A2\u6D4B\uFF1B\u540D\u5355\u5728\u9876\u90E8 streamProbeGroups\n    // \u72B6\u6001\u7801\u5224\u65AD\u4E3A\u8FD1\u4F3C\u89E3\u9501\u68C0\u6D4B\uFF08Disney 403 \u8F83\u51C6\uFF0CNetflix \u4E3A\u53EF\u8FBE\u6027\u8FD1\u4F3C\uFF09\uFF0C\u4E0D\u4FDD\u8BC1\u89E3\u9501\n    ...streamProbeGroups.map((g) => createTestGroup(g.name, "url-test", [...relayNodes, ...allNormal], true,\n      g.url, { "max-failed-times": 3, lazy: options.healthLazy, tolerance: 100 })),\n    createSelectGroup("\u{1F3A5} \u6D41\u5A92\u4F53", [...streamProbeGroups.map((g) => g.name), ...appSelectList]),\n    aiCascadeGroup,\n    createSelectGroup("\u{1F916} \u667A\u80FD AI", aiSelectList),\n    createSelectGroup("\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C", ["\u{1F30D} \u603B\u51FA\u53E3", "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, "DIRECT"]),\n    ...regionGroupObjects\n  ];\n\n  // \u4FEE\u590D\uFF1A\u8BA2\u9605\u53EA\u7528 proxy-providers \u63D0\u4F9B\u8282\u70B9\u65F6\uFF0C\u539F\u903B\u8F91\u4F1A\u628A\u8282\u70B9\u5168\u90E8\u4E22\u5F03\u3001\u53EA\u5269 DIRECT\u3002\n  // \u6B64\u65F6\u7ED9\u6838\u5FC3\u7EC4\u6302 use \u5F15\u7528 provider \u8282\u70B9\uFF08\u5730\u533A/AI \u5206\u7EC4\u65E0\u6CD5\u9884\u77E5 provider \u8282\u70B9\u540D\uFF0C\u4E0D\u53C2\u4E0E\uFF09\uFF1B\n  // proxies \u4E0E providers \u5E76\u5B58\u65F6\u4E0D\u6302 use\uFF0C\u907F\u514D provider \u91CC\u7684\u4FE1\u606F\u8282\u70B9/\u91CD\u540D\u8282\u70B9\u6C61\u67D3\u5206\u7EC4\u3002\n  {\n    const providerNames = (config["proxy-providers"] && typeof config["proxy-providers"] === "object")\n      ? Object.keys(config["proxy-providers"]) : [];\n    if (providerNames.length && !validProxies.length) {\n      config["proxy-groups"].forEach((g) => {\n        if (["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F30D} \u603B\u51FA\u53E3", "DNS"].includes(g.name)) {\n          g.use = providerNames;\n        }\n        // \u81EA\u52A8/\u6545\u969C\u7EC4\u6062\u590D\u4E3A\u6D4B\u901F\u7C7B\u578B\uFF08\u6210\u5458\u6765\u81EA provider\uFF0C\u4E0D\u518D\u662F\u7EAF DIRECT\uFF09\n        if (g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" || g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB") {\n          g.type = g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" ? "url-test" : "fallback";\n          g.url = generalTestUrl;\n          g.interval = options.healthInterval;\n          g["expected-status"] = "200-299";\n          if (g.type === "url-test") g.tolerance = options.urlTestTolerance;\n        }\n      });\n    }\n  }\n\n  // ================= 9. \u89C4\u5219\u96C6 =================\n  const geositeBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/";\n  const geoipBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/";\n  const mrs = (base, file, behavior) => ({\n    type: "http", format: "mrs", behavior,\n    url: base + file + ".mrs", path: "./ruleset/" + file + ".mrs", interval: options.ruleSetInterval,\n    // \u89C4\u5219\u96C6\u7ECF\u603B\u51FA\u53E3\u4E0B\u8F7D\uFF0C\u907F\u514D jsdelivr \u76F4\u8FDE\u88AB\u5899/\u6C61\u67D3\u5BFC\u81F4\u66F4\u65B0\u5931\u8D25\uFF1B\u5DF2\u6709\u7F13\u5B58\u65F6\u4E0B\u8F7D\u5931\u8D25\u4E0D\u5F71\u54CD\u73B0\u6709\u89C4\u5219\n    proxy: "\u{1F30D} \u603B\u51FA\u53E3"\n  });\n  config["rule-providers"] = Object.fromEntries(ruleProviders.map((r) => [\n    r.name, mrs(r.type === "geoip" ? geoipBase : geositeBase, r.file, r.type === "geoip" ? "ipcidr" : "domain")\n  ]));\n\n  // ================= 10. \u89C4\u5219 =================\n  config["rules"] = [\n    // \u4FEE\u590D\uFF1A\u79C1\u7F51/\u73AF\u56DE\u76F4\u8FDE\u6392\u5728\u7AEF\u53E3\u62E6\u622A\u4E4B\u524D\uFF0C\u5C40\u57DF\u7F51 DoT/STUN/QUIC\uFF08\u5982 NAS\u3001\u672C\u5730 DNS\uFF09\u4E0D\u518D\u88AB\u8BEF\u62E6\n    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",\n    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",\n    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",\n    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",\n    "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",\n    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",\n    "IP-CIDR6,::1/128,DIRECT,no-resolve",\n    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",\n    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",\n    "DOMAIN-SUFFIX,local,DIRECT",\n    "DOMAIN-SUFFIX,lan,DIRECT",\n    "DOMAIN-SUFFIX,home.arpa,DIRECT",\n    "DST-PORT,123,DIRECT", // NTP \u6821\u65F6\u76F4\u8FDE\n    // \u5B89\u5168\u4FEE\u590D\uFF1ADoT\uFF08853\uFF09\u4E00\u5E76\u62E6\u622A\uFF0C\u9632\u6B62\u5E94\u7528\u81EA\u5E26 DoT \u76F4\u8FDE\u7ED5\u8FC7\u672C\u5730 DNS\n    "DST-PORT,853,REJECT-DROP",\n    // QUIC\uFF08UDP 443\uFF09\u62E6\u622A\uFF1A\u4EC5\u5F53\u8BA2\u9605\u5168\u662F TCP \u7CFB\u8282\u70B9\u65F6\u542F\u7528\uFF0C\u5F3A\u5236\u56DE\u843D TCP/TLS\u3001\u5206\u6D41\u6307\u7EB9\u7EDF\u4E00\uFF1B\n    // \u8BA2\u9605\u542B Hysteria/Hysteria2/TUIC\uFF08UDP \u7CFB\uFF09\u8282\u70B9\u65F6\u81EA\u52A8\u8DF3\u8FC7\uFF0C\u9632\u6B62\u65AD\u8282\u70B9\u3002\n    // \u4E0D\u60F3\u8981 QUIC \u62E6\u622A\u65F6\u76F4\u63A5\u5220\u9664\u4E0B\u9762\u8FD9\u4E00\u884C\u5373\u53EF\n    ...(hasUdpNodes ? [] : ["AND,((NETWORK,udp),(DST-PORT,443)),REJECT-DROP"]),\n    // WebRTC\uFF1ASTUN \u7AEF\u53E3\u9759\u9ED8\u4E22\u5F03\uFF08REJECT-DROP \u4E0D\u56DE ICMP/RST\uFF0C\u63A2\u6D4B\u65B9\u66F4\u96BE\u611F\u77E5\u4EE3\u7406\u5B58\u5728\uFF09\n    "DST-PORT,3478,REJECT-DROP",\n    "DST-PORT,5349,REJECT-DROP",\n    "DST-PORT,19302-19309,REJECT-DROP",\n    // \u57DF\u540D\u62E6\u622A(\u5197\u4F59\u4FDD\u9669,\u8986\u76D6 Google/Cloudflare \u5E38\u7528 STUN)\uFF0C\u540D\u5355\u5728\u9876\u90E8 stunDomainList\n    ...stunDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",REJECT-DROP"),\n    "DOMAIN-REGEX,^stun[0-9]*\\\\.,REJECT-DROP",\n    "DOMAIN-REGEX,^turn[0-9]*\\\\.,REJECT-DROP",\n    // \u62E6\u622A\u6D4F\u89C8\u5668/\u5E94\u7528\u81EA\u5E26 DoH\uFF0C\u5F3A\u5236\u56DE\u843D\u672C\u5730 DNS\uFF08\u9632 DNS \u6CC4\u9732/\u7ED5\u8FC7\u5206\u6D41\uFF09\uFF1BREJECT \u5FEB\u901F\u5931\u8D25\u907F\u514D\u7B49\u8D85\u65F6\n    ...dohBlockList.map((d) => "DOMAIN," + d + ",REJECT"),\n    "DOMAIN-SUFFIX,dns.mullvad.net,REJECT",\n\n    // \u5E7F\u544A\u767D\u540D\u5355\u4F18\u5148\u653E\u884C\uFF08\u9632\u8BEF\u4F24\u5361\u89C6\u9891\uFF09\uFF0C\u5176\u4F59\u5E7F\u544A\u89C4\u5219\u6392\u5728\u81EA\u5B9A\u4E49\u76F4\u8FDE\u4E4B\u524D\n    ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),\n    "RULE-SET,ADS,\u{1F3AC} \u89C6\u9891\u5E7F\u544A",\n    ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),\n    // \u56FD\u5185\u76F4\u8FDE\u89C4\u5219\u63D0\u524D\uFF0C\u907F\u514D\u56FD\u5185\u97F3\u89C6\u9891\u57DF\u540D\u88AB STREAM \u622A\u80E1\n    // \u53D6\u820D\u8BF4\u660E\uFF1Afake-ip \u4E0B\u672B\u5C3E GEOIP,CN,no-resolve \u5BF9\u57DF\u540D\u8FDE\u63A5\u57FA\u672C\u4E0D\u751F\u6548\uFF0C\n    // geosite \u672A\u6536\u5F55\u7684\u56FD\u5185\u957F\u5C3E\u57DF\u540D\u4F1A\u8D70"\u6F0F\u7F51\u4E4B\u9C7C"\uFF0C\u9700\u8981\u65F6\u5F80 customDirectList \u8865\u57DF\u540D\n    "GEOSITE,cn,DIRECT",\n    "DOMAIN-SUFFIX,cn,DIRECT",\n    "RULE-SET,CN_IP,DIRECT,no-resolve",\n    // AI \u57DF\u540D\u5217\u8868\uFF08\u9876\u90E8 aiDomainList \u624B\u52A8\u7EF4\u62A4\uFF09+ AI \u89C4\u5219\u96C6\u515C\u5E95\n    ...aiDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",\u{1F916} \u667A\u80FD AI"),\n    "RULE-SET,AI,\u{1F916} \u667A\u80FD AI",\n    // \u81EA\u5B9A\u4E49\u5206\u6D41\uFF1A\u653E\u5728 AI \u89C4\u5219\u4E4B\u540E\u3001\u6D41\u5A92\u4F53\u4E4B\u524D\u3002\n    // AI \u5B50\u57DF\u540D\uFF08gemini/aistudio/notebooklm \u7B49\uFF09\u5148\u88AB AI \u89C4\u5219\u547D\u4E2D\uFF0C\u4ECD\u8D70\u667A\u80FD AI\uFF1B\n    // \u5404\u5206\u6D41\u7EC4\u6309\u6570\u7EC4\u987A\u5E8F\u751F\u6210\u89C4\u5219\uFF0C\u540C\u4E00\u57DF\u540D\u51FA\u73B0\u5728\u591A\u4E2A\u7EC4\u65F6\u6392\u524D\u7684\u7EC4\u4F18\u5148\n    ...customRouteGroups.flatMap((g) => g.domains.map((d) => "DOMAIN-SUFFIX," + d + "," + g.name)),\n    // \u6D41\u5A92\u4F53\u57DF\u540D\u5217\u8868\uFF08\u9876\u90E8 streamDomainList \u624B\u52A8\u7EF4\u62A4\uFF09+ geosite/\u89C4\u5219\u96C6\u515C\u5E95\n    "GEOSITE,twitter,\u{1F3A5} \u6D41\u5A92\u4F53",\n    "GEOSITE,youtube,\u{1F3A5} \u6D41\u5A92\u4F53",\n    ...streamDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",\u{1F3A5} \u6D41\u5A92\u4F53"),\n    "RULE-SET,STREAM,\u{1F3A5} \u6D41\u5A92\u4F53",\n    // Telegram \u57DF\u540D\u5728\u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u91CC\uFF1Bgeosite \u4E0E IP \u6BB5\uFF08TG \u76F4\u8FDE IP \u8FDE\u63A5\uFF09\u6307\u5411\u540C\u4E00\u7EC4\n    "GEOSITE,telegram,\u{1F3AF} Telegram \u5206\u6D41",\n    "RULE-SET,TELEGRAM_IP,\u{1F3AF} Telegram \u5206\u6D41,no-resolve",\n    // GitHub \u57DF\u540D\u5728\u81EA\u5B9A\u4E49\u5206\u6D41\u7EC4\u91CC\uFF1Bgeosite \u515C\u5E95\u6307\u5411\u540C\u4E00\u7EC4\n    "GEOSITE,github,\u{1F3AF} GitHub \u5206\u6D41",\n    "GEOIP,CN,DIRECT,no-resolve",\n    "MATCH,\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C"\n  ];\n  return config;\n};\n';
+// src/override.mjs
+var main = (config, profileName) => {
+  if (!config || typeof config !== "object" || Array.isArray(config)) config = {};
+  let customDirectList = [
+    // 国内常用服务兜底直连（规则集漏网时用）
+    "deepseek.com",
+    // 腾讯 / 微信
+    "qq.com",
+    "qpic.cn",
+    "qlogo.cn",
+    "gtimg.com",
+    "servicewechat.com",
+    "tenpay.com",
+    // 阿里 / 淘宝
+    "taobao.com",
+    "tmall.com",
+    "alicdn.com",
+    "aliyun.com",
+    "aliyuncs.com",
+    // 京东
+    "jd.com",
+    "360buyimg.com",
+    "jdstatic.com",
+    // B 站
+    "bilibili.com",
+    "bilivideo.com",
+    "bilivideo.cn",
+    "b23.tv",
+    // 抖音 / 字节核心
+    "douyin.com",
+    "douyincdn.com",
+    "douyinvod.com",
+    "douyinpic.com",
+    "douyinstatic.com",
+    "iesdouyin.com",
+    "snssdk.com",
+    "amemv.com",
+    "pstatp.com",
+    "byteimg.com",
+    "bytedance.com",
+    "bytedance.net",
+    "bytecdn.cn",
+    "toutiao.com",
+    "toutiaoimg.com",
+    "toutiaostatic.com",
+    "ixigua.com",
+    "zijieapi.com",
+    "feelgood.cn",
+    "douyinliving.com",
+    // 知乎 / 网易 / 新浪
+    "zhihu.com",
+    "zhimg.com",
+    "163.com",
+    "netease.com",
+    "weibo.com",
+    "weibo.cn",
+    "sinaimg.cn",
+    // 百度
+    "baidu.com",
+    "bdstatic.com"
+  ];
+  let adWhitelist = [
+    // "example-ads.com",
+  ];
+  let customRouteGroups = [
+    { name: "\u{1F3AF} YouTube \u5206\u6D41", domains: [
+      "youtube.com",
+      "youtu.be",
+      "googlevideo.com",
+      "ytimg.com",
+      "ggpht.com",
+      "youtube-nocookie.com",
+      "yt.be",
+      "ytstatic.com",
+      "youtubei.googleapis.com",
+      // YouTube API，不属于 youtube.com
+      "yt3.ggpht.com",
+      "yt4.ggpht.com"
+    ] },
+    { name: "\u{1F3AF} GoogLe \u5206\u6D41", domains: [
+      "google.com",
+      "gstatic.com",
+      "googleusercontent.com"
+    ] },
+    { name: "\u{1F3AF} PikPak \u5206\u6D41", domains: [
+      "mypikpak.com",
+      "mypikpak.net",
+      "pikpakdrive.com",
+      "pikpak.me"
+    ] },
+    // 注意：下面两组组名被规则区的 GEOSITE/IP 规则引用，不要改名（改名需同步改规则区）
+    { name: "\u{1F3AF} Telegram \u5206\u6D41", domains: [
+      "t.me",
+      "tdesktop.com",
+      "telegra.ph",
+      "telegram.me",
+      "telegram.org",
+      "telesco.pe"
+    ] },
+    { name: "\u{1F3AF} GitHub \u5206\u6D41", domains: [
+      "github.com",
+      "githubusercontent.com",
+      "github.io",
+      "githubassets.com",
+      "ghcr.io"
+    ] }
+    // { name: "🎯 自定义分流 2", domains: [
+    // 以后需要时加，例如：
+    // "example.com",
+    // ] },
+  ];
+  let aiDomainList = [
+    // OpenAI / ChatGPT / Sora
+    "openai.com",
+    "chatgpt.com",
+    "oaistatic.com",
+    "oaiusercontent.com",
+    "sora.com",
+    // Anthropic / Claude
+    "anthropic.com",
+    "claude.ai",
+    "claude.com",
+    "claudeusercontent.com",
+    "anthropicusercontent.com",
+    // Google Gemini / AI Studio / NotebookLM
+    "gemini.google.com",
+    "aistudio.google.com",
+    "generativelanguage.googleapis.com",
+    "ai.google.dev",
+    "makersuite.google.com",
+    "notebooklm.google.com",
+    // Meta Muse
+    "muse.ai",
+    "meta.ai",
+    "metaaivm.com",
+    "metaaiusercontent.com",
+    // xAI Grok
+    "x.ai",
+    "grok.com",
+    // Microsoft Copilot
+    "copilot.microsoft.com",
+    "githubcopilot.com",
+    // 其他 AI
+    "perplexity.ai",
+    "pplx.ai",
+    "mistral.ai",
+    "poe.com",
+    "character.ai",
+    "huggingface.co",
+    "replicate.com",
+    "openrouter.ai",
+    "groq.com",
+    "cohere.com",
+    "cursor.com",
+    "cursor.sh",
+    "codeium.com"
+    // 新 AI 域名加在这里，例如：
+    // "newai.com",
+  ];
+  let streamDomainList = [
+    // X / Twitter
+    "x.com",
+    "twitter.com",
+    "t.co",
+    "twimg.com",
+    "pscp.tv",
+    // YouTube（已被 YouTube 分流组先命中，这里作兜底：删掉该组后仍走流媒体）
+    "youtube.com",
+    "youtu.be",
+    "googlevideo.com",
+    "ytimg.com",
+    "ggpht.com",
+    "fonts.googleapis.com"
+    // 新流媒体域名加在这里，例如：
+    // "netflix.com", "disneyplus.com",
+  ];
+  let regions = [
+    { group: "\u{1F1ED}\u{1F1F0} \u9999\u6E2F\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1ED}\u{1F1F0} \u9999\u6E2F - \u81EA\u52A8\u6D4B\u901F", kw: ["\u9999\u6E2F", "HK", "Hong Kong", "HongKong"] },
+    { group: "\u{1F1F9}\u{1F1FC} \u53F0\u6E7E\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1F9}\u{1F1FC} \u53F0\u6E7E - \u81EA\u52A8\u6D4B\u901F", kw: ["\u53F0\u6E7E", "TW", "Taiwan", "Taipei", "\u65B0\u5317", "\u5F70\u5316"] },
+    { group: "\u{1F1FA}\u{1F1F8} \u7F8E\u56FD\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1FA}\u{1F1F8} \u7F8E\u56FD - \u81EA\u52A8\u6D4B\u901F", kw: ["\u7F8E\u56FD", "US", "United States", "America", "Los Angeles", "San Jose", "Seattle", "Dallas", "Chicago", "New York", "Silicon", "\u51E4\u51F0\u57CE", "\u5723\u4F55\u585E", "\u6D1B\u6749\u77F6", "\u897F\u96C5\u56FE"] },
+    { group: "\u{1F1E9}\u{1F1EA} \u5FB7\u56FD\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1E9}\u{1F1EA} \u5FB7\u56FD - \u81EA\u52A8\u6D4B\u901F", kw: ["\u5FB7\u56FD", "DE", "Germany", "Frankfurt", "\u6CD5\u5170\u514B\u798F"] },
+    { group: "\u{1F1EF}\u{1F1F5} \u65E5\u672C\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1EF}\u{1F1F5} \u65E5\u672C - \u81EA\u52A8\u6D4B\u901F", kw: ["\u65E5\u672C", "JP", "Japan", "Tokyo", "Osaka", "\u4E1C\u4EAC", "\u5927\u962A"] },
+    { group: "\u{1F1F8}\u{1F1EC} \u65B0\u52A0\u5761\u8282\u70B9", speed: "\u26A1\uFE0F \u{1F1F8}\u{1F1EC} \u65B0\u52A0\u5761 - \u81EA\u52A8\u6D4B\u901F", kw: ["\u65B0\u52A0\u5761", "SG", "Singapore", "\u72EE\u57CE"] }
+    // 新地区加在这里，例如：
+    // { group: "🇰🇷 韩国节点", speed: "⚡️ 🇰🇷 韩国 - 自动测速", kw: ["韩国", "KR", "Korea", "Seoul", "首尔"] },
+  ];
+  let options = {
+    ipv6: true,
+    // IPv6 总开关：false 时全局/DNS/TUN/fake-ip 的 v6 全部关闭（本地无 v6 时可关，省电防直连 v6 目标卡住）
+    ipVersion: "ipv4-prefer",
+    // 节点连接 IP 版本：ipv4-prefer / ipv6-prefer / ipv4 / ipv6 / dual
+    tunStack: "mips",
+    // TUN 协议栈：mips / mixed / system / gvisor
+    tunMtu: 1500,
+    // TUN MTU，9000 吞吐略好但耗电/兼容性取舍，默认 1500
+    tcpConcurrent: true,
+    // TCP 并发连接，true 更快但费电
+    healthInterval: 900,
+    // 健康检查间隔（秒），越大越省电、故障发现越慢
+    healthLazy: true,
+    // true=组内无流量时不探测（省电）
+    urlTestTolerance: 50,
+    // 自动测速容差（ms）
+    generalTestUrl: "http://www.gstatic.com/generate_204",
+    // AI 探测端点：注意对机房 IP 可能返回 403，探测失败不完全等价于 AI 不可用
+    aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+    geoUpdateInterval: 168,
+    // geo 数据更新间隔（小时）
+    ruleSetInterval: 86400
+    // 规则集更新间隔（秒）
+  };
+  let dnsServers = {
+    // 海外 DoH（经 DNS 策略组代理查询，#DNS 后缀脚本自动加，不要自己写）
+    overseas: ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"],
+    // 国内 DoH（加密解析国内域名；末尾 IP 形式兜底，bootstrap 双挂时仍可加密）
+    cnDoh: ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "https://223.5.5.5/dns-query"],
+    // bootstrap 明文 DNS：仅用于解析 DoH 服务器自身域名，必须是 IP
+    bootstrap: ["223.5.5.5", "119.29.29.29"]
+  };
+  let ruleProviders = [
+    { name: "ADS", type: "geosite", file: "category-ads-all" },
+    { name: "AI", type: "geosite", file: "category-ai-!cn" },
+    { name: "STREAM", type: "geosite", file: "category-media" },
+    { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },
+    { name: "CN_IP", type: "geoip", file: "cn" }
+  ];
+  let streamProbeGroups = [
+    { name: "\u{1F3A5} Netflix\u81EA\u52A8", url: "https://www.netflix.com/favicon.ico" },
+    { name: "\u{1F3A5} Disney\u81EA\u52A8", url: "https://www.disneyplus.com/favicon.ico" }
+    // { name: "🎥 HBO自动", url: "https://www.max.com/favicon.ico" },
+  ];
+  let aiScoreRules = [
+    [100, /静态\s*(住宅|家宽)|static\s*residential/i],
+    [80, /住宅|家宽|宽带|家庭宽带|residential|星链|starlink/i],
+    [60, /(^|[^a-z])(comcast|xfinity|verizon|spectrum|charter|cox|frontier|centurylink|optimum|softbank|biglobe|hinet|chunghwa|seednet|singtel|starhub|unifi|maxis|telstra|optus|rogers|telus|shaw|virginmedia|talktalk|telekom|movistar|kpn|ziggo|telenor|telia|elisa)([^a-z]|$)/i],
+    [40, /原生|native|(^|[^a-z])isp([^a-z]|$)/i],
+    [20, /专线|iepl|iplc/i],
+    [-80, /机房|数据中心|广播|datacenter|data\s*center|hosting|broadcast|(^|[^a-z])(vultr|digitalocean|linode|hetzner|ovh|amazonaws|azure|oraclecloud|aliyun|tencentcloud|bandwagon|dmit|racknerd|buyvm|hostdare|leaseweb|contabo|netcup|scaleway|upcloud|kamatera|hostinger|psychz|quadranet|colocrossing|sharktech|vps|cloud)([^a-z]|$)/i]
+  ];
+  let aiHardExcludeKw = ["\u9999\u6E2F", "HK", "Hong Kong", "HongKong", "\u6FB3\u95E8", "Macau", "\u4FC4\u7F57\u65AF", "RU", "Russia"];
+  let aiSoftExcludeKw = ["\u4E2D\u56FD", "China", "CN", "\u56DE\u56FD", "Domestic"];
+  let aiPriorityRegions = ["\u7F8E\u56FD", "\u65E5\u672C", "\u65B0\u52A0\u5761", "\u53F0\u6E7E", "\u5FB7\u56FD"];
+  let infoNodeKeywords = {
+    substring: ["\u5269\u4F59\u6D41\u91CF", "\u5957\u9910\u5230\u671F", "\u8DDD\u79BB\u4E0B\u6B21", "expire", "traffic"],
+    ambiguous: ["\u5B98\u7F51", "\u5730\u5740", "\u91CD\u7F6E", "\u8FC7\u671F", "\u7EF4\u62A4", "\u6545\u969C", "\u4E0B\u7EBF", "\u6D4B\u8BD5"]
+  };
+  let fakeIpWhitelist = ["push.apple.com", "mijia.iot.mi.com"];
+  let dohBlockList = [
+    "dns.google",
+    "cloudflare-dns.com",
+    "chrome.cloudflare-dns.com",
+    "mozilla.cloudflare-dns.com",
+    "security.cloudflare-dns.com",
+    "family.cloudflare-dns.com",
+    "one.one.one.one",
+    "dns.quad9.net",
+    "dns9.quad9.net",
+    "dns10.quad9.net",
+    "dns11.quad9.net",
+    "doh.opendns.com",
+    "dns.adguard-dns.com",
+    "unfiltered.adguard-dns.com",
+    "family.adguard-dns.com",
+    "doh.cleanbrowsing.org",
+    "dns.nextdns.io",
+    "dns.controld.com",
+    "doh.libredns.gr"
+  ];
+  let stunDomainList = [
+    "stun.l.google.com",
+    "stun1.l.google.com",
+    "stun2.l.google.com",
+    "stun3.l.google.com",
+    "stun4.l.google.com",
+    "stun.cloudflare.com"
+  ];
+  {
+    const d = {
+      ipv6: true,
+      ipVersion: "ipv4-prefer",
+      tunStack: "mips",
+      tunMtu: 1500,
+      tcpConcurrent: true,
+      healthInterval: 900,
+      healthLazy: true,
+      urlTestTolerance: 50,
+      generalTestUrl: "http://www.gstatic.com/generate_204",
+      aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+      geoUpdateInterval: 168,
+      ruleSetInterval: 86400
+    };
+    options = options && typeof options === "object" ? options : {};
+    for (const k of Object.keys(d)) if (options[k] === void 0) options[k] = d[k];
+    if (!["ipv4-prefer", "ipv6-prefer", "ipv4", "ipv6", "dual"].includes(options.ipVersion)) options.ipVersion = d.ipVersion;
+    if (!["mips", "mixed", "system", "gvisor"].includes(options.tunStack)) options.tunStack = d.tunStack;
+    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"])
+      if (!(+options[k] > 0)) options[k] = d[k];
+    const strList = (v, fb) => Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim()) ? v.filter((x) => typeof x === "string" && x.trim()) : fb;
+    dnsServers = dnsServers && typeof dnsServers === "object" ? dnsServers : {};
+    dnsServers.overseas = strList(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
+    dnsServers.cnDoh = strList(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
+    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
+    regions = (Array.isArray(regions) ? regions : []).filter((r) => r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() && Array.isArray(r.kw) && r.kw.some((k) => typeof k === "string" && k.trim()));
+    streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) => g && typeof g.name === "string" && g.name.trim() && !/[,\r\n]/.test(g.name) && typeof g.url === "string" && /^https?:\/\//.test(g.url));
+    aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) => Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp);
+    aiHardExcludeKw = strList(aiHardExcludeKw, []);
+    aiSoftExcludeKw = strList(aiSoftExcludeKw, []);
+    aiPriorityRegions = strList(aiPriorityRegions, []);
+    infoNodeKeywords = infoNodeKeywords && typeof infoNodeKeywords === "object" ? infoNodeKeywords : {};
+    infoNodeKeywords.substring = strList(infoNodeKeywords.substring, []);
+    infoNodeKeywords.ambiguous = strList(infoNodeKeywords.ambiguous, []);
+    const requiredProviders = [
+      { name: "ADS", type: "geosite", file: "category-ads-all" },
+      { name: "AI", type: "geosite", file: "category-ai-!cn" },
+      { name: "STREAM", type: "geosite", file: "category-media" },
+      { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },
+      { name: "CN_IP", type: "geoip", file: "cn" }
+    ];
+    const seenProvider = /* @__PURE__ */ new Set();
+    ruleProviders = (Array.isArray(ruleProviders) ? ruleProviders : []).filter((r) => {
+      if (!r || typeof r.name !== "string" || !r.name.trim() || typeof r.file !== "string" || !r.file.trim()) return false;
+      if (seenProvider.has(r.name)) return false;
+      seenProvider.add(r.name);
+      return true;
+    });
+    requiredProviders.forEach((r) => {
+      if (!seenProvider.has(r.name)) ruleProviders.push(r);
+    });
+  }
+  const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
+  const fixedGroupNames = [
+    "DNS",
+    "\u{1F30D} \u603B\u51FA\u53E3",
+    "\u{1F44B} \u624B\u52A8\u5207\u6362",
+    "\u{1F517} \u94FE\u5F0F\u843D\u5730",
+    "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C",
+    "\u{1F680} \u94FE\u5F0F\u524D\u7F6E",
+    "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9",
+    "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
+    "\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
+    "\u{1F3A5} \u6D41\u5A92\u4F53",
+    ...streamProbeGroups.map((g) => g.name),
+    "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7",
+    "\u{1F916} \u667A\u80FD AI",
+    "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C",
+    "\u{1F310} \u5176\u4ED6\u5730\u533A",
+    "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"
+  ];
+  const normalizeDomain = (d) => {
+    if (typeof d !== "string") return null;
+    const s = d.trim().toLowerCase().replace(/^(\+\.|\*\.)/, "").replace(/\.$/, "");
+    return /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(s) ? s : null;
+  };
+  const sanitizeDomains = (list, exclude) => [...new Set(
+    (Array.isArray(list) ? list : []).map(normalizeDomain).filter((d) => d && !exclude.has(d))
+  )];
+  customDirectList = sanitizeDomains(customDirectList, /* @__PURE__ */ new Set());
+  adWhitelist = sanitizeDomains(adWhitelist, /* @__PURE__ */ new Set());
+  aiDomainList = sanitizeDomains(aiDomainList, new Set(customDirectList));
+  streamDomainList = sanitizeDomains(streamDomainList, /* @__PURE__ */ new Set([...customDirectList, ...aiDomainList]));
+  fakeIpWhitelist = sanitizeDomains(fakeIpWhitelist, /* @__PURE__ */ new Set());
+  dohBlockList = sanitizeDomains(dohBlockList, /* @__PURE__ */ new Set());
+  stunDomainList = sanitizeDomains(stunDomainList, /* @__PURE__ */ new Set());
+  {
+    const seenDomains = /* @__PURE__ */ new Set([...customDirectList, ...aiDomainList]);
+    const seenGroupNames = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames]);
+    customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : []).filter((g) => {
+      if (!g || typeof g.name !== "string") return false;
+      const name = g.name.trim();
+      if (!name || /[,\r\n]/.test(name) || seenGroupNames.has(name)) return false;
+      seenGroupNames.add(name);
+      g.name = name;
+      return true;
+    }).map((g) => {
+      const domains = sanitizeDomains(g.domains, seenDomains);
+      domains.forEach((d) => seenDomains.add(d));
+      return { name: g.name, domains };
+    });
+  }
+  fixedGroupNames.push(...customRouteGroups.map((g) => g.name));
+  const boundaryPatterns = {
+    us: "us(?:a)?",
+    de: "de(?:u)?",
+    hk: "hk(?:g)?",
+    tw: "tw(?:n)?",
+    jp: "jp(?:n)?",
+    sg: "sg(?:p)?",
+    ru: "ru(?:s)?",
+    cn: "cn(?![- ]?2)",
+    isp: "isp"
+  };
+  const regexCache = /* @__PURE__ */ new Map();
+  const lowerCache = /* @__PURE__ */ new Map();
+  const matchKeywords = (name, kws) => kws.some((k) => {
+    const lower = k.toLowerCase();
+    let re = regexCache.get(lower);
+    if (re === void 0) {
+      const b = boundaryPatterns[lower];
+      re = b ? new RegExp("(^|[^a-z])" + b + "($|[^a-z])", "i") : null;
+      regexCache.set(lower, re);
+    }
+    if (re) return re.test(name);
+    let nameLower = lowerCache.get(name);
+    if (nameLower === void 0) {
+      nameLower = name.toLowerCase();
+      lowerCache.set(name, nameLower);
+    }
+    return nameLower.includes(lower);
+  });
+  const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
+  const infoSubstring = infoNodeKeywords.substring;
+  const infoAmbiguous = infoNodeKeywords.ambiguous;
+  const isInfoNode = (name) => {
+    const lower = name.toLowerCase();
+    if (infoSubstring.some((k) => lower.includes(k))) return true;
+    const trimmed = name.trim();
+    return infoAmbiguous.some(
+      (k) => trimmed === k || trimmed.startsWith(k) && "\uFF1A: 	-|/\xB7\u3010[\uFF08(".includes(trimmed[k.length]) || name.includes(k + "\uFF1A") || name.includes(k + ":")
+    );
+  };
+  const validProxies = rawProxies.filter(
+    (p) => p && typeof p.name === "string" && p.name.trim() && typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)
+  );
+  const tagProtocol = (p) => p.type && !p.name.endsWith(`[${p.type}]`) ? `${p.name} [${p.type}]` : p.name;
+  const relayNodes = [], normalNodes = [], existingTransit = [];
+  const usedNames = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames, ...regions.flatMap((r) => [r.group, r.speed])]);
+  const makeUnique = (n) => {
+    if (!usedNames.has(n)) {
+      usedNames.add(n);
+      return n;
+    }
+    let i = 2;
+    while (usedNames.has(n + " #" + i)) i++;
+    const final = n + " #" + i;
+    usedNames.add(final);
+    return final;
+  };
+  const relayMarker = /链式代理|链式落地/;
+  const renameMap = /* @__PURE__ */ new Map();
+  const oldNameCount = /* @__PURE__ */ new Map();
+  validProxies.forEach((p) => oldNameCount.set(p.name, (oldNameCount.get(p.name) || 0) + 1));
+  validProxies.forEach((p) => {
+    p["ip-version"] = options.ipVersion;
+    if (p["udp"] === void 0) p["udp"] = true;
+    const oldName = p.name;
+    p.name = p.name.trim();
+    if (p.name.startsWith("\u{1F500} \u4E2D\u8F6C - ") && p["dialer-proxy"]) {
+      p.name = makeUnique(p.name);
+      existingTransit.push(p.name);
+      if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);
+      return;
+    }
+    const isRelayByName = relayMarker.test(p.name);
+    if (isRelayByName || p["dialer-proxy"]) {
+      let cleanName = p.name;
+      ["\u94FE\u5F0F\u4EE3\u7406 - ", "\u94FE\u5F0F\u843D\u5730 - ", "\u843D\u5730 - "].forEach((pre) => {
+        if (cleanName.includes(pre)) cleanName = cleanName.split(pre).pop();
+      });
+      cleanName = cleanName.replace("\u624B\u52A8\u8282\u70B9 - ", "");
+      p.name = makeUnique("\u{1F517} \u94FE\u5F0F\u843D\u5730 - " + tagProtocol({ ...p, name: cleanName.trim() }));
+      if (!isRelayByName && p["dialer-proxy"]) {
+        p._originalDialer = p["dialer-proxy"];
+      } else {
+        p["dialer-proxy"] = "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
+      }
+      relayNodes.push(p.name);
+    } else {
+      p.name = makeUnique(tagProtocol(p));
+      normalNodes.push(p.name);
+    }
+    if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);
+  });
+  const relaySet = new Set(relayNodes);
+  validProxies.forEach((p) => {
+    if (p._originalDialer !== void 0) {
+      const mapped = renameMap.get(p._originalDialer);
+      p["dialer-proxy"] = p._originalDialer === "DIRECT" ? "DIRECT" : mapped && mapped !== p.name && !relaySet.has(mapped) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
+      delete p._originalDialer;
+    }
+  });
+  const transitNodes = [...existingTransit];
+  if (relayNodes.length) {
+    const byName = new Map(validProxies.map((p) => [p.name, p]));
+    normalNodes.forEach((name) => {
+      if (existingTransit.includes("\u{1F500} \u4E2D\u8F6C - " + name)) return;
+      const src = byName.get(name);
+      if (!src) return;
+      const clone = { ...src, name: makeUnique("\u{1F500} \u4E2D\u8F6C - " + name), "dialer-proxy": "\u{1F680} \u94FE\u5F0F\u524D\u7F6E" };
+      delete clone._originalDialer;
+      transitNodes.push(clone.name);
+      validProxies.push(clone);
+    });
+  }
+  config.proxies = validProxies;
+  const allNormal = normalNodes.length ? normalNodes : ["DIRECT"];
+  const hasRelay = relayNodes.length > 0;
+  const hasUdpNodes = validProxies.some((p) => ["hysteria", "hysteria2", "tuic"].includes(String(p.type || "").toLowerCase()));
+  const generalTestUrl = options.generalTestUrl;
+  const aiTestUrl = options.aiTestUrl;
+  const builtinSet = new Set(builtinPolicies);
+  const dedupe = (arr) => [...new Set(arr)];
+  const createSelectGroup = (name, proxies) => ({ name, type: "select", proxies: dedupe(proxies), "interrupt-exist-connections": false });
+  const createTestGroup = (name, type2, proxies, hidden = false, customUrl = generalTestUrl, extra = {}) => {
+    proxies = dedupe(proxies);
+    if (!proxies.length) proxies = ["DIRECT"];
+    if (proxies.every((p) => builtinSet.has(p))) {
+      return { name, type: "select", proxies, hidden, "interrupt-exist-connections": false };
+    }
+    return {
+      name,
+      type: type2,
+      proxies,
+      hidden,
+      url: customUrl,
+      interval: options.healthInterval,
+      lazy: options.healthLazy,
+      "expected-status": "200-299",
+      ...type2 === "url-test" ? { tolerance: options.urlTestTolerance } : {},
+      "interrupt-exist-connections": false,
+      ...extra
+    };
+  };
+  const activeRegionGroups = [], regionGroupObjects = [], allKnownKw = [];
+  const hasNormalNodes = normalNodes.length > 0;
+  regions.forEach(({ group, speed, kw }) => {
+    allKnownKw.push(...kw);
+    const matched = hasNormalNodes ? allNormal.filter((n) => matchKeywords(n, kw)) : [];
+    if (matched.length) {
+      activeRegionGroups.push(group);
+      regionGroupObjects.push(createSelectGroup(group, [speed, ...matched]));
+      regionGroupObjects.push(createTestGroup(speed, "url-test", matched, true));
+    }
+  });
+  const otherNodes = hasNormalNodes ? allNormal.filter((n) => !matchKeywords(n, allKnownKw)) : [];
+  if (otherNodes.length) {
+    activeRegionGroups.push("\u{1F310} \u5176\u4ED6\u5730\u533A");
+    regionGroupObjects.push(createSelectGroup("\u{1F310} \u5176\u4ED6\u5730\u533A", ["\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F", ...otherNodes]));
+    regionGroupObjects.push(createTestGroup("\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F", "url-test", otherNodes, true));
+  }
+  const aiServerByName = new Map(validProxies.map((p) => [p.name, String(p.server || "")]));
+  const aiQualityScore = (name) => {
+    const haystack = name + " " + (aiServerByName.get(name) || "");
+    let score = 0;
+    for (const [points, re] of aiScoreRules) if (re.test(haystack)) score += points;
+    return score;
+  };
+  const regionKw = (g) => (regions.find((r) => r.group.includes(g)) || { kw: [] }).kw;
+  const aiPriorityOrder = aiPriorityRegions.map(regionKw).filter((kws) => kws.length);
+  const getAiRank = (name) => {
+    const idx = aiPriorityOrder.findIndex((kws) => matchKeywords(name, kws));
+    return idx === -1 ? 99 : idx;
+  };
+  const byQuality = (arr) => {
+    const scores = new Map(arr.map((n) => [n, aiQualityScore(n)]));
+    const ranks = new Map(arr.map((n) => [n, getAiRank(n)]));
+    return [...arr].sort((a, b) => scores.get(b) - scores.get(a) || ranks.get(a) - ranks.get(b) || a.localeCompare(b));
+  };
+  const taiwanKw = ["\u53F0\u6E7E", "TW", "Taiwan", "Taipei"];
+  const aiCandidateNodes = [...relayNodes, ...allNormal].filter((n) => {
+    if (matchKeywords(n, aiHardExcludeKw)) return false;
+    if (matchKeywords(n, taiwanKw)) return true;
+    return !matchKeywords(n, aiSoftExcludeKw);
+  });
+  const aiPool = aiCandidateNodes.length ? aiCandidateNodes : [...relayNodes, ...allNormal];
+  const aiCascadeName = "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7";
+  const aiCascadeGroup = createTestGroup(
+    aiCascadeName,
+    "fallback",
+    byQuality(aiPool),
+    true,
+    aiTestUrl,
+    { "max-failed-times": 3, interval: options.healthInterval, lazy: options.healthLazy }
+  );
+  config["mode"] = "rule";
+  config["log-level"] = "warning";
+  config["ipv6"] = options.ipv6;
+  config["tcp-concurrent"] = options.tcpConcurrent;
+  config["unified-delay"] = true;
+  config["find-process-mode"] = "off";
+  config["global-client-fingerprint"] = "chrome";
+  config["allow-lan"] = false;
+  delete config["bind-address"];
+  {
+    const ec = typeof config["external-controller"] === "string" ? config["external-controller"].trim() : "";
+    const m = ec.match(/^(?:\[([^\]]+)\]|([^:]*))(?::(\d{1,5}))?$/);
+    const host = m ? m[1] || m[2] || "" : "";
+    const port = m && m[3] && +m[3] >= 1 && +m[3] <= 65535 ? m[3] : "9090";
+    if (!["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase())) {
+      config["external-controller"] = "127.0.0.1:" + port;
+    }
+    const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";
+    if (ect && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(ect)) {
+      delete config["external-controller-tls"];
+    }
+  }
+  config["profile"] = Object.assign({}, config.profile, { "store-selected": true, "store-fake-ip": true });
+  config["tun"] = Object.assign({}, config.tun, {
+    enable: true,
+    stack: options.tunStack,
+    mtu: options.tunMtu,
+    "auto-route": true,
+    "auto-redirect": true,
+    // 仅 Linux/OpenWrt 生效，其他平台忽略
+    "auto-detect-interface": true,
+    "strict-route": true,
+    "dns-hijack": ["any:53", "tcp://any:53"],
+    // 完全锥形 NAT，游戏联机/语音/P2P 打洞友好
+    "endpoint-independent-nat": true,
+    "inet4-address": ["172.19.0.1/30"],
+    ...options.ipv6 ? { "inet6-address": ["fdfe:dcba:9876::1/126"] } : {},
+    "route-address": options.ipv6 ? ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"] : ["0.0.0.0/1", "128.0.0.0/1"]
+  });
+  if (!options.ipv6) delete config["tun"]["inet6-address"];
+  const geoxBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/";
+  config["geox-url"] = {
+    geoip: geoxBase + "geoip.dat",
+    geosite: geoxBase + "geosite.dat",
+    mmdb: geoxBase + "country.mmdb"
+  };
+  config["geo-auto-update"] = true;
+  config["geo-update-interval"] = options.geoUpdateInterval;
+  config["sniffer"] = {
+    enable: true,
+    "force-dns-mapping": false,
+    "parse-pure-ip": true,
+    "override-destination": false,
+    // 开启 HTTP/TLS 嗅探提取域名供规则匹配，目标 IP 交由顶层 override-destination: false 统一保护
+    sniff: {
+      TLS: { ports: [443, 8443] },
+      HTTP: { ports: [80, "8080-8880"] },
+      // 有 UDP 系节点时 QUIC 不拦截，嗅探 QUIC 域名供规则匹配；无 UDP 节点时 QUIC 已被规则丢弃无需嗅探
+      ...hasUdpNodes ? { QUIC: { ports: [443] } } : {}
+    },
+    "skip-domain": [...fakeIpWhitelist.map((d) => "+." + d), ...customDirectList.map((d) => "+." + d)],
+    "skip-dst-address": [
+      "127.0.0.0/8",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "100.64.0.0/10",
+      "0.0.0.0/8",
+      "224.0.0.0/4",
+      "::1/128",
+      "fc00::/7",
+      "fe80::/10",
+      "ff00::/8"
+    ]
+  };
+  const dnsGoogle = dnsServers.overseas[0] + "#DNS";
+  const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";
+  const cnDns = dnsServers.bootstrap;
+  const cnDoh = dnsServers.cnDoh;
+  config["dns"] = {
+    enable: true,
+    ipv6: options.ipv6,
+    "prefer-h3": false,
+    "cache-algorithm": "arc",
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16",
+    // 修复：ipv6 已开启但未设 fake-ip-range6 时 AAAA 不走 fake-ip 映射，补上与 TUN inet6 同段的范围
+    ...options.ipv6 ? { "fake-ip-range6": "fdfe:dcba:9876::1/64" } : {},
+    "fake-ip-filter-mode": "blacklist",
+    "fake-ip-filter": [
+      "geosite:private",
+      "geosite:category-ntp",
+      "*.lan",
+      "*.local",
+      "localhost",
+      "*.arpa",
+      "*.cn",
+      "geosite:cn",
+      ...fakeIpWhitelist.map((d) => "+." + d),
+      ...customDirectList.map((d) => "+." + d)
+    ],
+    "use-hosts": true,
+    "use-system-hosts": true,
+    "respect-rules": true,
+    "default-nameserver": cnDns,
+    // 安全优化：节点域名解析只走加密 DoH（含 IP 形式兜底），去掉明文 53 兜底防节点域名泄露给运营商
+    "proxy-server-nameserver": cnDoh,
+    // 安全修复：直连出口解析也用加密 DoH，不再有明文查询；
+    // follow-policy 保持 true：命中下方 policy 的域名优先按 policy 解析
+    "direct-nameserver": cnDoh,
+    "direct-nameserver-follow-policy": true,
+    nameserver: [dnsGoogle, dnsCloudflare],
+    "nameserver-policy": {
+      // 安全修复：私有/内网域名走系统解析，不再发给公网 DoH 泄露内网命名
+      "geosite:private": ["system"],
+      "geosite:cn": cnDoh,
+      ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
+      // 自定义分流域名固定走境外 DoH（经代理、加密）——
+      // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
+      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
+      // AI 域名固定走境外 DoH，防污染且与 AI 出口一致
+      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
+      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
+      "+.googleapis.com": [dnsGoogle, dnsCloudflare],
+      "+.gstatic.com": [dnsGoogle, dnsCloudflare]
+      // "+.netflix.com": ["5.5.5.5#🌍 总出口"],
+      // "+.nflxvideo.net": ["5.5.5.5#🌍 总出口"],
+      // "+.nflximg.net": ["5.5.5.5#🌍 总出口"],
+      // "+.nflxext.com": ["5.5.5.5#🌍 总出口"],
+    }
+  };
+  const aiRegionGroups = activeRegionGroups.filter((g) => !g.includes("\u9999\u6E2F"));
+  const relayEntry = hasRelay ? ["\u{1F517} \u94FE\u5F0F\u843D\u5730"] : [];
+  const aiSelectList = [
+    aiCascadeName,
+    "\u{1F44B} \u624B\u52A8\u5207\u6362",
+    ...relayEntry,
+    ...aiRegionGroups,
+    ...aiCandidateNodes.length ? aiCandidateNodes : allNormal
+  ];
+  const appSelectList = ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, ...allNormal, "DIRECT"];
+  const relayGroups = hasRelay ? [
+    createSelectGroup("\u{1F517} \u94FE\u5F0F\u843D\u5730", relayNodes),
+    // 中转组默认选前置组=不走中转；选克隆节点则前置→中转→落地
+    createSelectGroup("\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C", ["\u{1F680} \u94FE\u5F0F\u524D\u7F6E", ...transitNodes]),
+    createSelectGroup("\u{1F680} \u94FE\u5F0F\u524D\u7F6E", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", ...activeRegionGroups, ...normalNodes, "DIRECT"])
+  ] : [];
+  config["proxy-groups"] = [
+    // 安全修复：DNS 组由隐藏 url-test 改为可见 select，默认跟随自动选择；
+    // 手动把总出口切到某地区时，可把 DNS 组也切到同一地区，保证 DNS 出口与浏览出口一致
+    // 修复：DNS 组补 DIRECT 兜底选项（默认仍跟随自动选择），节点全挂时可手动切直连 DoH 恢复解析
+    createSelectGroup("DNS", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", ...activeRegionGroups, ...allNormal, "DIRECT"]),
+    createSelectGroup("\u{1F30D} \u603B\u51FA\u53E3", ["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, "DIRECT"]),
+    createSelectGroup("\u{1F44B} \u624B\u52A8\u5207\u6362", [...relayEntry, ...allNormal]),
+    ...relayGroups,
+    // 自定义分流组：按配置数组自动生成、常驻显示；默认跟随总出口，
+    // 每组可独立切成 自动/故障转移/手动/链式落地/地区/单个节点/直连；域名列表为空的组不接管任何流量
+    ...customRouteGroups.map(
+      (g) => createSelectGroup(g.name, ["\u{1F30D} \u603B\u51FA\u53E3", "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, ...allNormal, "DIRECT"])
+    ),
+    createTestGroup("\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "url-test", allNormal, false),
+    createTestGroup("\u{1F52F} \u6545\u969C\u8F6C\u79FB", "fallback", allNormal, false),
+    // 修复：默认 REJECT，广告拦截开箱即用；想放行广告可手动切 DIRECT
+    createSelectGroup("\u{1F3AC} \u89C6\u9891\u5E7F\u544A", ["REJECT", "DIRECT"]),
+    // 流媒体解锁探测（省电版）：隐藏 url-test 组，lazy 仅看视频时探测；名单在顶部 streamProbeGroups
+    // 状态码判断为近似解锁检测（Disney 403 较准，Netflix 为可达性近似），不保证解锁
+    ...streamProbeGroups.map((g) => createTestGroup(
+      g.name,
+      "url-test",
+      [...relayNodes, ...allNormal],
+      true,
+      g.url,
+      { "max-failed-times": 3, lazy: options.healthLazy, tolerance: 100 }
+    )),
+    createSelectGroup("\u{1F3A5} \u6D41\u5A92\u4F53", [...streamProbeGroups.map((g) => g.name), ...appSelectList]),
+    aiCascadeGroup,
+    createSelectGroup("\u{1F916} \u667A\u80FD AI", aiSelectList),
+    createSelectGroup("\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C", ["\u{1F30D} \u603B\u51FA\u53E3", "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", ...relayEntry, ...activeRegionGroups, "DIRECT"]),
+    ...regionGroupObjects
+  ];
+  {
+    const providerNames = config["proxy-providers"] && typeof config["proxy-providers"] === "object" ? Object.keys(config["proxy-providers"]) : [];
+    if (providerNames.length && !validProxies.length) {
+      config["proxy-groups"].forEach((g) => {
+        if (["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F30D} \u603B\u51FA\u53E3", "DNS"].includes(g.name)) {
+          g.use = providerNames;
+        }
+        if (g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" || g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB") {
+          g.type = g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" ? "url-test" : "fallback";
+          g.url = generalTestUrl;
+          g.interval = options.healthInterval;
+          g["expected-status"] = "200-299";
+          if (g.type === "url-test") g.tolerance = options.urlTestTolerance;
+        }
+      });
+    }
+  }
+  const geositeBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/";
+  const geoipBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/";
+  const mrs = (base, file, behavior) => ({
+    type: "http",
+    format: "mrs",
+    behavior,
+    url: base + file + ".mrs",
+    path: "./ruleset/" + file + ".mrs",
+    interval: options.ruleSetInterval,
+    // 规则集经总出口下载，避免 jsdelivr 直连被墙/污染导致更新失败；已有缓存时下载失败不影响现有规则
+    proxy: "\u{1F30D} \u603B\u51FA\u53E3"
+  });
+  config["rule-providers"] = Object.fromEntries(ruleProviders.map((r) => [
+    r.name,
+    mrs(r.type === "geoip" ? geoipBase : geositeBase, r.file, r.type === "geoip" ? "ipcidr" : "domain")
+  ]));
+  config["rules"] = [
+    // 修复：私网/环回直连排在端口拦截之前，局域网 DoT/STUN/QUIC（如 NAS、本地 DNS）不再被误拦
+    "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+    "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+    "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+    "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+    "IP-CIDR6,::1/128,DIRECT,no-resolve",
+    "IP-CIDR6,fc00::/7,DIRECT,no-resolve",
+    "IP-CIDR6,fe80::/10,DIRECT,no-resolve",
+    "DOMAIN-SUFFIX,local,DIRECT",
+    "DOMAIN-SUFFIX,lan,DIRECT",
+    "DOMAIN-SUFFIX,home.arpa,DIRECT",
+    "DST-PORT,123,DIRECT",
+    // NTP 校时直连
+    // 安全修复：DoT（853）一并拦截，防止应用自带 DoT 直连绕过本地 DNS
+    "DST-PORT,853,REJECT-DROP",
+    // QUIC（UDP 443）拦截：仅当订阅全是 TCP 系节点时启用，强制回落 TCP/TLS、分流指纹统一；
+    // 订阅含 Hysteria/Hysteria2/TUIC（UDP 系）节点时自动跳过，防止断节点。
+    // 不想要 QUIC 拦截时直接删除下面这一行即可
+    ...hasUdpNodes ? [] : ["AND,((NETWORK,udp),(DST-PORT,443)),REJECT-DROP"],
+    // WebRTC：STUN 端口静默丢弃（REJECT-DROP 不回 ICMP/RST，探测方更难感知代理存在）
+    "DST-PORT,3478,REJECT-DROP",
+    "DST-PORT,5349,REJECT-DROP",
+    "DST-PORT,19302-19309,REJECT-DROP",
+    // 域名拦截(冗余保险,覆盖 Google/Cloudflare 常用 STUN)，名单在顶部 stunDomainList
+    ...stunDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",REJECT-DROP"),
+    "DOMAIN-REGEX,^stun[0-9]*\\.,REJECT-DROP",
+    "DOMAIN-REGEX,^turn[0-9]*\\.,REJECT-DROP",
+    // 拦截浏览器/应用自带 DoH，强制回落本地 DNS（防 DNS 泄露/绕过分流）；REJECT 快速失败避免等超时
+    ...dohBlockList.map((d) => "DOMAIN," + d + ",REJECT"),
+    "DOMAIN-SUFFIX,dns.mullvad.net,REJECT",
+    // 广告白名单优先放行（防误伤卡视频），其余广告规则排在自定义直连之前
+    ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
+    "RULE-SET,ADS,\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
+    ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
+    // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
+    // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
+    // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名
+    "GEOSITE,cn,DIRECT",
+    "DOMAIN-SUFFIX,cn,DIRECT",
+    "RULE-SET,CN_IP,DIRECT,no-resolve",
+    // AI 域名列表（顶部 aiDomainList 手动维护）+ AI 规则集兜底
+    ...aiDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",\u{1F916} \u667A\u80FD AI"),
+    "RULE-SET,AI,\u{1F916} \u667A\u80FD AI",
+    // 自定义分流：放在 AI 规则之后、流媒体之前。
+    // AI 子域名（gemini/aistudio/notebooklm 等）先被 AI 规则命中，仍走智能 AI；
+    // 各分流组按数组顺序生成规则，同一域名出现在多个组时排前的组优先
+    ...customRouteGroups.flatMap((g) => g.domains.map((d) => "DOMAIN-SUFFIX," + d + "," + g.name)),
+    // 流媒体域名列表（顶部 streamDomainList 手动维护）+ geosite/规则集兜底
+    "GEOSITE,twitter,\u{1F3A5} \u6D41\u5A92\u4F53",
+    "GEOSITE,youtube,\u{1F3A5} \u6D41\u5A92\u4F53",
+    ...streamDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",\u{1F3A5} \u6D41\u5A92\u4F53"),
+    "RULE-SET,STREAM,\u{1F3A5} \u6D41\u5A92\u4F53",
+    // Telegram 域名在自定义分流组里；geosite 与 IP 段（TG 直连 IP 连接）指向同一组
+    "GEOSITE,telegram,\u{1F3AF} Telegram \u5206\u6D41",
+    "RULE-SET,TELEGRAM_IP,\u{1F3AF} Telegram \u5206\u6D41,no-resolve",
+    // GitHub 域名在自定义分流组里；geosite 兜底指向同一组
+    "GEOSITE,github,\u{1F3AF} GitHub \u5206\u6D41",
+    "GEOIP,CN,DIRECT,no-resolve",
+    "MATCH,\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C"
+  ];
+  return config;
+};
 
 // src/index.js
-var main = new Function(override_default + "\nreturn main;")();
 var index_default = {
   async fetch(request, env) {
     const url = new URL(request.url);

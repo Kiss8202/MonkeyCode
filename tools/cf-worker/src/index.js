@@ -3,9 +3,7 @@
 //   SUB_URL  订阅链接（Clash YAML 格式）
 //   TOKEN    访问令牌，请求需带 ?token=xxx，防别人白嫖你的节点
 import yaml from "js-yaml";
-import overrideCode from "./override.txt";
-
-const main = new Function(overrideCode + "\nreturn main;")();
+import { main } from "./override.mjs";
 
 export default {
   async fetch(request, env) {
