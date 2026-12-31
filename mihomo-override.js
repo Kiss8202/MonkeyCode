@@ -63,6 +63,31 @@ const main = (config, profileName) => {
     // ] },
   ];
 
+  // ================= AI 域名列表（手动维护） =================
+  // 新 AI 服务出来时往这里加域名即可（含全部子域名），规则与 DNS policy 自动生成，统一走「🤖 智能 AI」。
+  // 只写主域名，不用带 www.；写错格式会自动清洗/丢弃。同一域名也写进自定义分流组时，AI 优先。
+  let aiDomainList = [
+    // OpenAI / ChatGPT / Sora
+    "openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com",
+    // Anthropic / Claude
+    "anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com", "anthropicusercontent.com",
+    // Google Gemini / AI Studio / NotebookLM
+    "gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com",
+    "ai.google.dev", "makersuite.google.com", "notebooklm.google.com",
+    // Meta Muse
+    "muse.ai", "meta.ai", "metaaivm.com", "metaaiusercontent.com",
+    // xAI Grok
+    "x.ai", "grok.com",
+    // Microsoft Copilot
+    "copilot.microsoft.com", "githubcopilot.com",
+    // 其他 AI
+    "perplexity.ai", "pplx.ai", "mistral.ai", "poe.com", "character.ai",
+    "huggingface.co", "replicate.com", "openrouter.ai", "groq.com", "cohere.com",
+    "cursor.com", "cursor.sh", "codeium.com",
+    // 新 AI 域名加在这里，例如：
+    // "newai.com",
+  ];
+
   // ================= 1. 地区定义（唯一定义处，AI 排序复用，避免两处维护） =================
   const regions = [
     { group: "🇭🇰 香港节点", speed: "⚡️ 🇭🇰 香港 - 自动测速", kw: ["香港", "HK", "Hong Kong", "HongKong"] },
@@ -98,8 +123,9 @@ const main = (config, profileName) => {
   )];
   customDirectList = sanitizeDomains(customDirectList, new Set());
   adWhitelist = sanitizeDomains(adWhitelist, new Set());
+  aiDomainList = sanitizeDomains(aiDomainList, new Set(customDirectList));
   {
-    const seenDomains = new Set(customDirectList);
+    const seenDomains = new Set([...customDirectList, ...aiDomainList]);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
     customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : [])
       .filter((g) => {
@@ -446,6 +472,8 @@ const main = (config, profileName) => {
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
       ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
+      // AI 域名固定走境外 DoH，防污染且与 AI 出口一致
+      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
       "+.googleapis.com": [dnsGoogle, dnsCloudflare],
       "+.gstatic.com": [dnsGoogle, dnsCloudflare],
       // "+.netflix.com": ["5.5.5.5#🌍 总出口"],
@@ -593,43 +621,8 @@ const main = (config, profileName) => {
     "GEOSITE,cn,DIRECT",
     "DOMAIN-SUFFIX,cn,DIRECT",
     "RULE-SET,CN_IP,DIRECT,no-resolve",
-    "DOMAIN-SUFFIX,x.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,grok.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,openai.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,chatgpt.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,oaistatic.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,oaiusercontent.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,muse.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,meta.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,metaaivm.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,metaaiusercontent.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,anthropic.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,claude.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,claude.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,claudeusercontent.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,gemini.google.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,aistudio.google.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,generativelanguage.googleapis.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,ai.google.dev,🤖 智能 AI",
-    "DOMAIN-SUFFIX,makersuite.google.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,copilot.microsoft.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,githubcopilot.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,perplexity.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,pplx.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,mistral.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,poe.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,character.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,huggingface.co,🤖 智能 AI",
-    "DOMAIN-SUFFIX,replicate.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,openrouter.ai,🤖 智能 AI",
-    "DOMAIN-SUFFIX,groq.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,cohere.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,sora.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,anthropicusercontent.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,notebooklm.google.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,cursor.com,🤖 智能 AI",
-    "DOMAIN-SUFFIX,cursor.sh,🤖 智能 AI",
-    "DOMAIN-SUFFIX,codeium.com,🤖 智能 AI",
+    // AI 域名列表（顶部 aiDomainList 手动维护）+ AI 规则集兜底
+    ...aiDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",🤖 智能 AI"),
     "RULE-SET,AI,🤖 智能 AI",
     // 自定义分流：放在 AI 规则之后、流媒体/Telegram/GitHub 之前。
     // AI 子域名（gemini/aistudio/notebooklm 等）先被 AI 规则命中，仍走智能 AI；

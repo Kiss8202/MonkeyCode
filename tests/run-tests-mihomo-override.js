@@ -188,6 +188,16 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     stream.proxies.includes("👋 手动切换") && stream.proxies.includes("DIRECT"));
 }
 {
+  // AI 域名列表手动维护：规则与 DNS policy 自动生成
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("AI域名列表生成智能AI规则", cfg.rules.includes("DOMAIN-SUFFIX,muse.ai,🤖 智能 AI") && cfg.rules.includes("DOMAIN-SUFFIX,openai.com,🤖 智能 AI"));
+  check("AI规则集兜底保留", cfg.rules.includes("RULE-SET,AI,🤖 智能 AI"));
+  check("AI域名DNS走海外DoH", !!cfg.dns["nameserver-policy"]["+.muse.ai"]);
+  const idxAi = cfg.rules.indexOf("DOMAIN-SUFFIX,gemini.google.com,🤖 智能 AI");
+  const idxGoogle = cfg.rules.findIndex(r => r.startsWith("DOMAIN-SUFFIX,google.com,"));
+  check("AI子域名优先于Google分流组", idxAi > -1 && (idxGoogle === -1 || idxAi < idxGoogle), `ai=${idxAi} google=${idxGoogle}`);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
