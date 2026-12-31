@@ -96,3 +96,12 @@
 - `RULE-SET,ADS` 移到自定义直连之前，直连域名下的广告域名也拦截；误伤时把 🎬 视频广告组切 DIRECT 放行。
 - 拦截浏览器/应用自带 DoH 域名（dns.google、*.cloudflare-dns.com、quad9、adguard、nextdns、mullvad 等），用 REJECT 快速失败促其回落本地 DNS；不拦自用上游 dns.alidns.com/doh.pub 与 8.8.8.8/1.1.1.1 IP 形式 DoH。
 - 回归测试增至 60 项，全部通过。
+
+## 追加优化：配置外置 + 全面复审（2026-12-31）
+
+- 顶部自定义区扩展：`aiDomainList`、`streamDomainList`、`regions`、`options`（含 IPv6 总开关、`ipVersion`、TUN 栈/MTU、TCP 并发、健康检查间隔/lazy、探测 URL、更新间隔）、`dnsServers`、`ruleProviders`、`streamProbeGroups`、`aiScoreRules`/排除词/地区优先级、`infoNodeKeywords`、`fakeIpWhitelist`、`dohBlockList`/`stunDomainList` 全部可手动维护；重构前后生成配置逐字一致。
+- Telegram/GitHub 独立组删除，域名并入自定义分流组（geosite/IP 规则指向对应自定义组，组名不可改）。
+- 新增可选链式中转层：`🔀 链式中转` 组默认选前置组（前置→落地），选克隆节点变前置→中转→落地；重复执行幂等。
+- 复审修复：AI 自动降级池与流媒体探测池此前不含链式落地节点，家宽/原生落地无法被自动选中，现已纳入并按质量排序；所有测速/fallback 组默认 `lazy` 省电；顶部配置写错格式时回退安全默认值（options 枚举/数值、DNS 名单、地区/探测组/评分规则/规则集校验，规则区引用的规则集缺失自动补回）。
+- TCP 并发默认开启（用户单位无 v6、家里/流量有 v6，耗电差异约 1%~3%）。
+- 回归测试增至 89 项，全部通过；仍未在真实 Mihomo 内核验证。

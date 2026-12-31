@@ -246,6 +246,18 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     cfg2.tun["route-address"].length === 2);
 }
 {
+  // 审计优化：落地节点进 AI/流媒体探测池、测速组 lazy、顶部配置兜底、并发默认开
+  const cfg = main({ proxies: [node("香港 01"), node("链式落地 - 台湾家宽"), node("链式落地 - 美国原生")] });
+  check("TCP并发默认开启", cfg["tcp-concurrent"] === true);
+  const pool = group(cfg, "🤖 AI 自动降级").proxies;
+  check("AI池含落地且台湾家宽排首位", pool[0].includes("台湾家宽") && pool.some(n => n.includes("美国原生")), JSON.stringify(pool));
+  check("流媒体探测池含落地节点", group(cfg, "🎥 Netflix自动").proxies.some(n => n.includes("美国原生")));
+  check("测速组默认lazy省电", group(cfg, "♻️ 自动选择").lazy === true);
+  const main2 = new Function(code.replace('ipVersion: "ipv4-prefer"', 'ipVersion: "写错了"') + "\nreturn main;")();
+  const cfg2 = main2({ proxies: [node("美国 01")] });
+  check("options写错回退默认值不崩", cfg2.proxies[0]["ip-version"] === "ipv4-prefer");
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

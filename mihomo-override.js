@@ -32,7 +32,7 @@ const main = (config, profileName) => {
   // 加新组只需添一个 { name, domains } 条目，策略组 / 分流规则 / DNS policy / 组名占位全自动生成。
   // 各组默认跟随总出口，在客户端里各自独立切换（自动/手动/落地/地区/单节点/直连），互不影响。
   // 注意：
-  // 1. 不要加已有专属组的域名（如 github.com、youtube.com），否则会抢在专属组之前命中；
+  // 1. 与 AI 域名列表重叠时 AI 优先，与流媒体列表重叠时自定义组优先；
   // 2. 同一域名写进多个组时，排在前面的组优先；
   // 3. 域名默认按境外处理（固定走境外 DoH 防污染），组内切 DIRECT 也不落国内 DNS。
   let customRouteGroups = [
@@ -127,7 +127,7 @@ const main = (config, profileName) => {
     ipVersion: "ipv4-prefer",  // 节点连接 IP 版本：ipv4-prefer / ipv6-prefer / ipv4 / ipv6 / dual
     tunStack: "mips",          // TUN 协议栈：mips / mixed / system / gvisor
     tunMtu: 1500,              // TUN MTU，9000 吞吐略好但耗电/兼容性取舍，默认 1500
-    tcpConcurrent: false,      // TCP 并发连接，true 更快但费电
+    tcpConcurrent: true,      // TCP 并发连接，true 更快但费电
     healthInterval: 900,       // 健康检查间隔（秒），越大越省电、故障发现越慢
     healthLazy: true,          // true=组内无流量时不探测（省电）
     urlTestTolerance: 50,      // 自动测速容差（ms）
@@ -210,6 +210,58 @@ const main = (config, profileName) => {
   ];
 
 
+  // ================= 顶部配置校验兜底 =================
+  // 手改顶部配置写错格式时回退安全默认值，避免整份配置加载失败
+  {
+    const d = { ipv6: true, ipVersion: "ipv4-prefer", tunStack: "mips", tunMtu: 1500,
+      tcpConcurrent: true, healthInterval: 900, healthLazy: true, urlTestTolerance: 50,
+      generalTestUrl: "http://www.gstatic.com/generate_204",
+      aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+      geoUpdateInterval: 168, ruleSetInterval: 86400 };
+    options = (options && typeof options === "object") ? options : {};
+    for (const k of Object.keys(d)) if (options[k] === undefined) options[k] = d[k];
+    if (!["ipv4-prefer", "ipv6-prefer", "ipv4", "ipv6", "dual"].includes(options.ipVersion)) options.ipVersion = d.ipVersion;
+    if (!["mips", "mixed", "system", "gvisor"].includes(options.tunStack)) options.tunStack = d.tunStack;
+    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"])
+      if (!(+options[k] > 0)) options[k] = d[k];
+    const strList = (v, fb) => (Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim()))
+      ? v.filter((x) => typeof x === "string" && x.trim()) : fb;
+    dnsServers = (dnsServers && typeof dnsServers === "object") ? dnsServers : {};
+    dnsServers.overseas = strList(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
+    dnsServers.cnDoh = strList(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
+    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
+    regions = (Array.isArray(regions) ? regions : []).filter((r) =>
+      r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() &&
+      Array.isArray(r.kw) && r.kw.some((k) => typeof k === "string" && k.trim()));
+    streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) =>
+      g && typeof g.name === "string" && g.name.trim() && !/[,\r\n]/.test(g.name) &&
+      typeof g.url === "string" && /^https?:\/\//.test(g.url));
+    aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) =>
+      Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp);
+    aiHardExcludeKw = strList(aiHardExcludeKw, []);
+    aiSoftExcludeKw = strList(aiSoftExcludeKw, []);
+    aiPriorityRegions = strList(aiPriorityRegions, []);
+    infoNodeKeywords = (infoNodeKeywords && typeof infoNodeKeywords === "object") ? infoNodeKeywords : {};
+    infoNodeKeywords.substring = strList(infoNodeKeywords.substring, []);
+    infoNodeKeywords.ambiguous = strList(infoNodeKeywords.ambiguous, []);
+    // 规则区引用的规则集缺失时自动补回，避免删了提供者却留着 RULE-SET 引用让内核报错
+    const requiredProviders = [
+      { name: "ADS", type: "geosite", file: "category-ads-all" },
+      { name: "AI", type: "geosite", file: "category-ai-!cn" },
+      { name: "STREAM", type: "geosite", file: "category-media" },
+      { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },
+      { name: "CN_IP", type: "geoip", file: "cn" },
+    ];
+    const seenProvider = new Set();
+    ruleProviders = (Array.isArray(ruleProviders) ? ruleProviders : []).filter((r) => {
+      if (!r || typeof r.name !== "string" || !r.name.trim() || typeof r.file !== "string" || !r.file.trim()) return false;
+      if (seenProvider.has(r.name)) return false;
+      seenProvider.add(r.name);
+      return true;
+    });
+    requiredProviders.forEach((r) => { if (!seenProvider.has(r.name)) ruleProviders.push(r); });
+  }
+
   // 固定策略组名 + 内置策略：预先占位，防止节点改名后与组名撞名
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
   const fixedGroupNames = [
@@ -237,6 +289,9 @@ const main = (config, profileName) => {
   adWhitelist = sanitizeDomains(adWhitelist, new Set());
   aiDomainList = sanitizeDomains(aiDomainList, new Set(customDirectList));
   streamDomainList = sanitizeDomains(streamDomainList, new Set([...customDirectList, ...aiDomainList]));
+  fakeIpWhitelist = sanitizeDomains(fakeIpWhitelist, new Set());
+  dohBlockList = sanitizeDomains(dohBlockList, new Set());
+  stunDomainList = sanitizeDomains(stunDomainList, new Set());
   {
     const seenDomains = new Set([...customDirectList, ...aiDomainList]);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
@@ -397,7 +452,7 @@ const main = (config, profileName) => {
   // 组内成员去重（空订阅时 allNormal 的 DIRECT 与显式 DIRECT 会重复，重复成员可能让内核报错）
   const dedupe = (arr) => [...new Set(arr)];
   const createSelectGroup = (name, proxies) => ({ name, type: "select", proxies: dedupe(proxies), "interrupt-exist-connections": false });
-  // 测速间隔 900s 降低后台耗电；expected-status 显式声明，消除内核版本默认值差异
+  // 测速间隔/lazy 由顶部 options 控制（省电）；expected-status 显式声明，消除内核版本默认值差异
   const createTestGroup = (name, type, proxies, hidden = false, customUrl = generalTestUrl, extra = {}) => {
     proxies = dedupe(proxies);
     if (!proxies.length) proxies = ["DIRECT"]; // 空成员组会让内核报错，兜底 DIRECT
@@ -406,7 +461,7 @@ const main = (config, profileName) => {
       return { name, type: "select", proxies, hidden, "interrupt-exist-connections": false };
     }
     return {
-      name, type, proxies, hidden, url: customUrl, interval: options.healthInterval,
+      name, type, proxies, hidden, url: customUrl, interval: options.healthInterval, lazy: options.healthLazy,
       "expected-status": "200-299",
       ...(type === "url-test" ? { tolerance: options.urlTestTolerance } : {}),
       "interrupt-exist-connections": false,
@@ -433,7 +488,7 @@ const main = (config, profileName) => {
     regionGroupObjects.push(createTestGroup("⚡️ 🌐 其他 - 自动测速", "url-test", otherNodes, true));
   }
 
-  // ================= 5. AI 分层 =================
+  // ================= 5. AI 质量池 =================
   // AI 质量评分：覆写阶段无法逐节点实测落地 IP（需 Sub-Store+HTTP-META 在订阅层检测打标），
   // 这里用名字 + 服务器域名双信号估算：静态住宅 > 家宽/星链 > 运营商域名 > 原生 > 专线 > 普通 > 机房/广播。
   // 服务器域名是名字之外的真实信号：comcast/softbank/hinet 等运营商域名多为家宽落地，
@@ -462,12 +517,13 @@ const main = (config, profileName) => {
   // 台湾豁免：含 台湾/TW/Taiwan 的节点不因 "中国"/"CN"/"China" 被误排除，
   // 但修复：同时含香港/澳门/俄罗斯的节点仍排除（如"台湾 TW 香港中转"）
   const taiwanKw = ["台湾", "TW", "Taiwan", "Taipei"];
-  const aiCandidateNodes = allNormal.filter((n) => {
+  // 候选含链式落地节点：家宽/原生落地正是 AI 最想要的出口，自动降级应能选中
+  const aiCandidateNodes = [...relayNodes, ...allNormal].filter((n) => {
     if (matchKeywords(n, aiHardExcludeKw)) return false;
     if (matchKeywords(n, taiwanKw)) return true;
     return !matchKeywords(n, aiSoftExcludeKw);
   });
-  const aiPool = aiCandidateNodes.length ? aiCandidateNodes : allNormal;
+  const aiPool = aiCandidateNodes.length ? aiCandidateNodes : [...relayNodes, ...allNormal];
   // 单池质量序：全部 AI 候选按质量分排序（家宽/运营商 > 原生/专线 > 普通/机房），
   // 一个隐藏 fallback 组按序探测 AI 端点，选第一个能通过的最高质量节点，
   // 探测被拒（403 等）自动跳过；无家宽时自然降级到池中质量最高的可用 IP。
@@ -527,7 +583,7 @@ const main = (config, profileName) => {
       : ["0.0.0.0/1", "128.0.0.0/1"]
   });
   if (!options.ipv6) delete config["tun"]["inet6-address"];
-  const geoxBase = "https://" + "fastly.jsdelivr.net" + "/gh/MetaCubeX/meta-rules-dat@release/";
+  const geoxBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/";
   config["geox-url"] = {
     geoip: geoxBase + "geoip.dat",
     geosite: geoxBase + "geosite.dat",
@@ -555,8 +611,7 @@ const main = (config, profileName) => {
   };
 
   // ================= 7. DNS =================
-  // DoH 末尾 "#DNS" 表示通过下方策略组 "DNS" 发起查询，不可删除该组
-  // 修复：1.0.0.1 是 Cloudflare 副地址而非 Google，与 1.1.1.1 同属一家、无冗余；改回 Google 8.8.8.8
+  // DoH 末尾 "#DNS" 表示通过下方策略组 "DNS" 发起查询，不可删除该组；服务器名单在顶部 dnsServers
   const dnsGoogle = dnsServers.overseas[0] + "#DNS";
   const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";
   const cnDns = dnsServers.bootstrap;
@@ -636,7 +691,7 @@ const main = (config, profileName) => {
     createSelectGroup("🎬 视频广告", ["REJECT", "DIRECT"]),
     // 流媒体解锁探测（省电版）：隐藏 url-test 组，lazy 仅看视频时探测；名单在顶部 streamProbeGroups
     // 状态码判断为近似解锁检测（Disney 403 较准，Netflix 为可达性近似），不保证解锁
-    ...streamProbeGroups.map((g) => createTestGroup(g.name, "url-test", allNormal, true,
+    ...streamProbeGroups.map((g) => createTestGroup(g.name, "url-test", [...relayNodes, ...allNormal], true,
       g.url, { "max-failed-times": 3, lazy: options.healthLazy, tolerance: 100 })),
     createSelectGroup("🎥 流媒体", [...streamProbeGroups.map((g) => g.name), ...appSelectList]),
     aiCascadeGroup,
