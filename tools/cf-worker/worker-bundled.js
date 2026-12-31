@@ -2639,7 +2639,7 @@ function requireDumper() {
     return quotingType === QUOTING_TYPE_DOUBLE ? STYLE_DOUBLE : STYLE_SINGLE;
   }
   function writeScalar(state, string, level, iskey, inblock) {
-    state.dump = (function() {
+    state.dump = function() {
       if (string.length === 0) {
         return state.quotingType === QUOTING_TYPE_DOUBLE ? '""' : "''";
       }
@@ -2678,7 +2678,7 @@ function requireDumper() {
         default:
           throw new YAMLException2("impossible error: invalid scalar style");
       }
-    })();
+    }();
   }
   function blockHeader(string, indentPerLevel) {
     const indentIndicator = needIndentIndicator(string) ? String(indentPerLevel) : "";
@@ -2692,12 +2692,12 @@ function requireDumper() {
   }
   function foldString(string, width) {
     const lineRe = /(\n+)([^\n]*)/g;
-    let result = (function() {
+    let result = function() {
       let nextLF = string.indexOf("\n");
       nextLF = nextLF !== -1 ? nextLF : string.length;
       lineRe.lastIndex = nextLF;
       return foldLine(string.slice(0, nextLF), width);
-    })();
+    }();
     let prevMoreIndented = string[0] === "\n" || string[0] === " ";
     let moreIndented;
     let match;
@@ -3939,14 +3939,25 @@ var main = (config, profileName) => {
 };
 
 // src/index.js
+var isPrivateHost = (h) => h === "localhost" || h.endsWith(".local") || h.endsWith(".internal") || /^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h) || h === "::1";
 var index_default = {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (!env.TOKEN || url.searchParams.get("token") !== env.TOKEN) {
+    if (env.TOKEN && url.searchParams.get("token") !== env.TOKEN) {
       return new Response("unauthorized", { status: 401 });
     }
-    if (!env.SUB_URL) return new Response("SUB_URL not set", { status: 500 });
-    const upstream = await fetch(env.SUB_URL, {
+    const subUrl = url.searchParams.get("url") || env.SUB_URL;
+    if (!subUrl) return new Response("missing ?url= subscription link", { status: 400 });
+    let target;
+    try {
+      target = new URL(subUrl);
+    } catch {
+      return new Response("invalid url", { status: 400 });
+    }
+    if (target.protocol !== "https:" || isPrivateHost(target.hostname)) {
+      return new Response("only public https subscription links allowed", { status: 400 });
+    }
+    const upstream = await fetch(target.toString(), {
       headers: { "User-Agent": "clash.meta" },
       cf: { cacheTtl: 300, cacheEverything: true }
     });
