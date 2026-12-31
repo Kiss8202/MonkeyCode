@@ -57,6 +57,13 @@ const main = (config, profileName) => {
     { name: "🎯 PikPak 分流", domains: [
       "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me",
     ] },
+    // 注意：下面两组组名被规则区的 GEOSITE/IP 规则引用，不要改名（改名需同步改规则区）
+    { name: "🎯 Telegram 分流", domains: [
+      "t.me", "tdesktop.com", "telegra.ph", "telegram.me", "telegram.org", "telesco.pe",
+    ] },
+    { name: "🎯 GitHub 分流", domains: [
+      "github.com", "githubusercontent.com", "github.io", "githubassets.com", "ghcr.io",
+    ] },
     // { name: "🎯 自定义分流 2", domains: [
       // 以后需要时加，例如：
       // "example.com",
@@ -88,6 +95,19 @@ const main = (config, profileName) => {
     // "newai.com",
   ];
 
+  // ================= 流媒体域名列表（手动维护） =================
+  // 新流媒体服务往这里加域名即可（含全部子域名），统一走「🎥 流媒体」组（Netflix/Disney 自动探测+手动）。
+  // 与自定义分流组重叠时自定义组优先（如 YouTube 分流组先命中）；与 AI 列表重叠时 AI 优先。
+  let streamDomainList = [
+    // X / Twitter
+    "x.com", "twitter.com", "t.co", "twimg.com", "pscp.tv",
+    // YouTube（已被 YouTube 分流组先命中，这里作兜底：删掉该组后仍走流媒体）
+    "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com",
+    "fonts.googleapis.com",
+    // 新流媒体域名加在这里，例如：
+    // "netflix.com", "disneyplus.com",
+  ];
+
   // ================= 1. 地区定义（唯一定义处，AI 排序复用，避免两处维护） =================
   const regions = [
     { group: "🇭🇰 香港节点", speed: "⚡️ 🇭🇰 香港 - 自动测速", kw: ["香港", "HK", "Hong Kong", "HongKong"] },
@@ -102,7 +122,7 @@ const main = (config, profileName) => {
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
   const fixedGroupNames = [
     "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🚀 链式前置",
-    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动", "✈️ Telegram", "🐙 GitHub",
+    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动",
     "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
@@ -124,6 +144,7 @@ const main = (config, profileName) => {
   customDirectList = sanitizeDomains(customDirectList, new Set());
   adWhitelist = sanitizeDomains(adWhitelist, new Set());
   aiDomainList = sanitizeDomains(aiDomainList, new Set(customDirectList));
+  streamDomainList = sanitizeDomains(streamDomainList, new Set([...customDirectList, ...aiDomainList]));
   {
     const seenDomains = new Set([...customDirectList, ...aiDomainList]);
     const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
@@ -474,6 +495,7 @@ const main = (config, profileName) => {
       ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
       // AI 域名固定走境外 DoH，防污染且与 AI 出口一致
       ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
+      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
       "+.googleapis.com": [dnsGoogle, dnsCloudflare],
       "+.gstatic.com": [dnsGoogle, dnsCloudflare],
       // "+.netflix.com": ["5.5.5.5#🌍 总出口"],
@@ -519,8 +541,6 @@ const main = (config, profileName) => {
     createTestGroup("🎥 Disney自动", "url-test", allNormal, true,
       "https://www.disneyplus.com/favicon.ico", { "max-failed-times": 3, lazy: true, tolerance: 100 }),
     createSelectGroup("🎥 流媒体", ["🎥 Netflix自动", "🎥 Disney自动", ...appSelectList]),
-    createSelectGroup("✈️ Telegram", appSelectList),
-    createSelectGroup("🐙 GitHub", appSelectList),
     aiCascadeGroup,
     createSelectGroup("🤖 智能 AI", aiSelectList),
     createSelectGroup("🐟 漏网之鱼", ["🌍 总出口", "♻️ 自动选择", "🔯 故障转移", "👋 手动切换", ...relayEntry, ...activeRegionGroups, "DIRECT"]),
@@ -624,38 +644,20 @@ const main = (config, profileName) => {
     // AI 域名列表（顶部 aiDomainList 手动维护）+ AI 规则集兜底
     ...aiDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",🤖 智能 AI"),
     "RULE-SET,AI,🤖 智能 AI",
-    // 自定义分流：放在 AI 规则之后、流媒体/Telegram/GitHub 之前。
+    // 自定义分流：放在 AI 规则之后、流媒体之前。
     // AI 子域名（gemini/aistudio/notebooklm 等）先被 AI 规则命中，仍走智能 AI；
     // 各分流组按数组顺序生成规则，同一域名出现在多个组时排前的组优先
     ...customRouteGroups.flatMap((g) => g.domains.map((d) => "DOMAIN-SUFFIX," + d + "," + g.name)),
+    // 流媒体域名列表（顶部 streamDomainList 手动维护）+ geosite/规则集兜底
     "GEOSITE,twitter,🎥 流媒体",
-    "DOMAIN-SUFFIX,x.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,twitter.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,t.co,🎥 流媒体",
-    "DOMAIN-SUFFIX,twimg.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,pscp.tv,🎥 流媒体",
     "GEOSITE,youtube,🎥 流媒体",
-    "DOMAIN-SUFFIX,youtube.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,youtu.be,🎥 流媒体",
-    "DOMAIN-SUFFIX,googlevideo.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,ytimg.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,ggpht.com,🎥 流媒体",
-    "DOMAIN-SUFFIX,fonts.googleapis.com,🎥 流媒体",
+    ...streamDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",🎥 流媒体"),
     "RULE-SET,STREAM,🎥 流媒体",
-    "GEOSITE,telegram,✈️ Telegram",
-    "DOMAIN-SUFFIX,t.me,✈️ Telegram",
-    "DOMAIN-SUFFIX,tdesktop.com,✈️ Telegram",
-    "DOMAIN-SUFFIX,telegra.ph,✈️ Telegram",
-    "DOMAIN-SUFFIX,telegram.me,✈️ Telegram",
-    "DOMAIN-SUFFIX,telegram.org,✈️ Telegram",
-    "DOMAIN-SUFFIX,telesco.pe,✈️ Telegram",
-    "RULE-SET,TELEGRAM_IP,✈️ Telegram,no-resolve",
-    "GEOSITE,github,🐙 GitHub",
-    "DOMAIN-SUFFIX,github.com,🐙 GitHub",
-    "DOMAIN-SUFFIX,githubusercontent.com,🐙 GitHub",
-    "DOMAIN-SUFFIX,github.io,🐙 GitHub",
-    "DOMAIN-SUFFIX,githubassets.com,🐙 GitHub",
-    "DOMAIN-SUFFIX,ghcr.io,🐙 GitHub",
+    // Telegram 域名在自定义分流组里；geosite 与 IP 段（TG 直连 IP 连接）指向同一组
+    "GEOSITE,telegram,🎯 Telegram 分流",
+    "RULE-SET,TELEGRAM_IP,🎯 Telegram 分流,no-resolve",
+    // GitHub 域名在自定义分流组里；geosite 兜底指向同一组
+    "GEOSITE,github,🎯 GitHub 分流",
     "GEOIP,CN,DIRECT,no-resolve",
     "MATCH,🐟 漏网之鱼"
   ];

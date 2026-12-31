@@ -198,6 +198,19 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("AI子域名优先于Google分流组", idxAi > -1 && (idxGoogle === -1 || idxAi < idxGoogle), `ai=${idxAi} google=${idxGoogle}`);
 }
 {
+  // 流媒体域名列表 + TG/GitHub 并入自定义分流
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("流媒体域名列表生成规则", cfg.rules.includes("DOMAIN-SUFFIX,x.com,🎥 流媒体"));
+  check("TG/GitHub独立组已删除", !group(cfg, "✈️ Telegram") && !group(cfg, "🐙 GitHub"));
+  check("TG自定义分流组存在且接管域名", !!group(cfg, "🎯 Telegram 分流") && cfg.rules.includes("DOMAIN-SUFFIX,t.me,🎯 Telegram 分流"));
+  check("TG IP段规则指向自定义组", cfg.rules.includes("RULE-SET,TELEGRAM_IP,🎯 Telegram 分流,no-resolve"));
+  check("GitHub自定义分流组存在且接管域名", !!group(cfg, "🎯 GitHub 分流") && cfg.rules.includes("DOMAIN-SUFFIX,github.com,🎯 GitHub 分流"));
+  check("所有规则目标组都存在", cfg.rules.every(r => {
+    const target = r.split(",").slice(-1)[0] === "no-resolve" ? r.split(",").slice(-2)[0] : r.split(",").slice(-1)[0];
+    return ["DIRECT", "REJECT", "REJECT-DROP", "PASS"].includes(target) || cfg["proxy-groups"].some(g => g.name === target);
+  }));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
