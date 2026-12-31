@@ -1,0 +1,7 @@
+{
+  "name": "mihomo-generic-converter",
+  "private": true,
+  "dependencies": {
+    "js-yaml": "^4.3.3"
+  }
+}
