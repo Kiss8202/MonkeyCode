@@ -1,0 +1,8 @@
+name = "mihomo-override"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# 把覆写脚本当文本打包进 Worker（部署前由 npm run build 从仓库根目录复制最新版）
+[[rules]]
+type = "Text"
+globs = ["**/*.txt"]

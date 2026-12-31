@@ -1,0 +1,16 @@
+{
+  "name": "mihomo-override-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cp ../../mihomo-override.js src/override.txt",
+    "deploy": "npm run build && wrangler deploy",
+    "dev": "npm run build && wrangler dev"
+  },
+  "dependencies": {
+    "js-yaml": "^4.3.3"
+  },
+  "devDependencies": {
+    "wrangler": "^3.0.0"
+  }
+}
