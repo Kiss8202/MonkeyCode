@@ -108,21 +108,111 @@ const main = (config, profileName) => {
     // "netflix.com", "disneyplus.com",
   ];
 
-  // ================= 1. 地区定义（唯一定义处，AI 排序复用，避免两处维护） =================
-  const regions = [
+  // ================= 地区定义（手动维护） =================
+  // 加一行就多一个地区组（+隐藏测速组）；kw 是节点名匹配关键词。AI 地区友好度排序复用这里。
+  let regions = [
     { group: "🇭🇰 香港节点", speed: "⚡️ 🇭🇰 香港 - 自动测速", kw: ["香港", "HK", "Hong Kong", "HongKong"] },
     { group: "🇹🇼 台湾节点", speed: "⚡️ 🇹🇼 台湾 - 自动测速", kw: ["台湾", "TW", "Taiwan", "Taipei", "新北", "彰化"] },
     { group: "🇺🇸 美国节点", speed: "⚡️ 🇺🇸 美国 - 自动测速", kw: ["美国", "US", "United States", "America", "Los Angeles", "San Jose", "Seattle", "Dallas", "Chicago", "New York", "Silicon", "凤凰城", "圣何塞", "洛杉矶", "西雅图"] },
     { group: "🇩🇪 德国节点", speed: "⚡️ 🇩🇪 德国 - 自动测速", kw: ["德国", "DE", "Germany", "Frankfurt", "法兰克福"] },
     { group: "🇯🇵 日本节点", speed: "⚡️ 🇯🇵 日本 - 自动测速", kw: ["日本", "JP", "Japan", "Tokyo", "Osaka", "东京", "大阪"] },
-    { group: "🇸🇬 新加坡节点", speed: "⚡️ 🇸🇬 新加坡 - 自动测速", kw: ["新加坡", "SG", "Singapore", "狮城"] }
+    { group: "🇸🇬 新加坡节点", speed: "⚡️ 🇸🇬 新加坡 - 自动测速", kw: ["新加坡", "SG", "Singapore", "狮城"] },
+    // 新地区加在这里，例如：
+    // { group: "🇰🇷 韩国节点", speed: "⚡️ 🇰🇷 韩国 - 自动测速", kw: ["韩国", "KR", "Korea", "Seoul", "首尔"] },
   ];
+
+  // ================= 开关选项（手动维护） =================
+  let options = {
+    tunStack: "mips",          // TUN 协议栈：mips / mixed / system / gvisor
+    tunMtu: 1500,              // TUN MTU，9000 吞吐略好但耗电/兼容性取舍，默认 1500
+    tcpConcurrent: false,      // TCP 并发连接，true 更快但费电
+    healthInterval: 900,       // 健康检查间隔（秒），越大越省电、故障发现越慢
+    healthLazy: true,          // true=组内无流量时不探测（省电）
+    urlTestTolerance: 50,      // 自动测速容差（ms）
+    generalTestUrl: "http://www.gstatic.com/generate_204",
+    // AI 探测端点：注意对机房 IP 可能返回 403，探测失败不完全等价于 AI 不可用
+    aiTestUrl: "https://ios.chat.openai.com/public-api/mobile/server_status/v1",
+    geoUpdateInterval: 168,    // geo 数据更新间隔（小时）
+    ruleSetInterval: 86400,    // 规则集更新间隔（秒）
+  };
+
+  // ================= DNS 服务器（手动维护） =================
+  let dnsServers = {
+    // 海外 DoH（经 DNS 策略组代理查询，#DNS 后缀脚本自动加，不要自己写）
+    overseas: ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"],
+    // 国内 DoH（加密解析国内域名；末尾 IP 形式兜底，bootstrap 双挂时仍可加密）
+    cnDoh: ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "https://223.5.5.5/dns-query"],
+    // bootstrap 明文 DNS：仅用于解析 DoH 服务器自身域名，必须是 IP
+    bootstrap: ["223.5.5.5", "119.29.29.29"],
+  };
+
+  // ================= 规则集（手动维护） =================
+  // name 被规则区引用（ADS/AI/STREAM/TELEGRAM_IP/CN_IP 不要改名）；新规则集加一行，
+  // 再到规则区加一条 RULE-SET,名字,策略组 即可。type: geosite=域名集 / geoip=IP集
+  let ruleProviders = [
+    { name: "ADS", type: "geosite", file: "category-ads-all" },
+    { name: "AI", type: "geosite", file: "category-ai-!cn" },
+    { name: "STREAM", type: "geosite", file: "category-media" },
+    { name: "TELEGRAM_IP", type: "geoip", file: "telegram" },
+    { name: "CN_IP", type: "geoip", file: "cn" },
+  ];
+
+  // ================= 流媒体探测组（手动维护） =================
+  // 加一行就多一个隐藏探测组，并自动出现在「🎥 流媒体」组选项最前面
+  let streamProbeGroups = [
+    { name: "🎥 Netflix自动", url: "https://www.netflix.com/favicon.ico" },
+    { name: "🎥 Disney自动", url: "https://www.disneyplus.com/favicon.ico" },
+    // { name: "🎥 HBO自动", url: "https://www.max.com/favicon.ico" },
+  ];
+
+  // ================= AI 质量评分（手动维护） =================
+  // [分数, 匹配正则]：对节点名+服务器域名匹配，命中累加。买了新商家把域名/关键词加进对应档。
+  let aiScoreRules = [
+    [100, /静态\s*(住宅|家宽)|static\s*residential/i],
+    [80, /住宅|家宽|宽带|家庭宽带|residential|星链|starlink/i],
+    [60, /(^|[^a-z])(comcast|xfinity|verizon|spectrum|charter|cox|frontier|centurylink|optimum|softbank|biglobe|hinet|chunghwa|seednet|singtel|starhub|unifi|maxis|telstra|optus|rogers|telus|shaw|virginmedia|talktalk|telekom|movistar|kpn|ziggo|telenor|telia|elisa)([^a-z]|$)/i],
+    [40, /原生|native|(^|[^a-z])isp([^a-z]|$)/i],
+    [20, /专线|iepl|iplc/i],
+    [-80, /机房|数据中心|广播|datacenter|data\s*center|hosting|broadcast|(^|[^a-z])(vultr|digitalocean|linode|hetzner|ovh|amazonaws|azure|oraclecloud|aliyun|tencentcloud|bandwagon|dmit|racknerd|buyvm|hostdare|leaseweb|contabo|netcup|scaleway|upcloud|kamatera|hostinger|psychz|quadranet|colocrossing|sharktech|vps|cloud)([^a-z]|$)/i]
+  ];
+  // AI 排除地区：硬排除不被台湾豁免覆盖；软排除可被台湾豁免（含台湾字样的节点放行）
+  let aiHardExcludeKw = ["香港", "HK", "Hong Kong", "HongKong", "澳门", "Macau", "俄罗斯", "RU", "Russia"];
+  let aiSoftExcludeKw = ["中国", "China", "CN", "回国", "Domestic"];
+  // AI 地区友好度排序（同分时靠前地区优先；名字须与 regions 里的组名对应）
+  let aiPriorityRegions = ["美国", "日本", "新加坡", "台湾", "德国"];
+
+  // ================= 信息节点过滤词（手动维护） =================
+  // substring：名字里出现就判信息节点；ambiguous：仅开头或紧跟冒号时才判（防误杀正常节点）
+  let infoNodeKeywords = {
+    substring: ["剩余流量", "套餐到期", "距离下次", "expire", "traffic"],
+    ambiguous: ["官网", "地址", "重置", "过期", "维护", "故障", "下线", "测试"],
+  };
+
+  // ================= fake-ip 白名单域名（手动维护） =================
+  // 这些域名返回真实 IP 不走 fake-ip（推送/物联网等需要真实 IP 的服务），DNS 与嗅探两处自动同步
+  let fakeIpWhitelist = ["push.apple.com", "mijia.iot.mi.com"];
+
+  // ================= 拦截名单（手动维护） =================
+  // 浏览器/应用自带 DoH 域名：拦截后强制回落本地 DNS，防泄露/绕过分流。某 App 异常时从这里删掉对应域名
+  let dohBlockList = [
+    "dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "mozilla.cloudflare-dns.com",
+    "security.cloudflare-dns.com", "family.cloudflare-dns.com", "one.one.one.one",
+    "dns.quad9.net", "dns9.quad9.net", "dns10.quad9.net", "dns11.quad9.net",
+    "doh.opendns.com", "dns.adguard-dns.com", "unfiltered.adguard-dns.com", "family.adguard-dns.com",
+    "doh.cleanbrowsing.org", "dns.nextdns.io", "dns.controld.com", "doh.libredns.gr"
+  ];
+  // WebRTC STUN 域名：静默丢弃防真实 IP 泄露（stun*/turn* 子域名正则在规则区）
+  let stunDomainList = [
+    "stun.l.google.com", "stun1.l.google.com", "stun2.l.google.com",
+    "stun3.l.google.com", "stun4.l.google.com", "stun.cloudflare.com"
+  ];
+
 
   // 固定策略组名 + 内置策略：预先占位，防止节点改名后与组名撞名
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
   const fixedGroupNames = [
     "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🔀 链式中转", "🚀 链式前置",
-    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动",
+    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", ...streamProbeGroups.map((g) => g.name),
     "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
@@ -190,11 +280,8 @@ const main = (config, profileName) => {
 
   // ================= 3. 节点清洗 =================
   const rawProxies = Array.isArray(config.proxies) ? config.proxies : [];
-  // 无歧义的信息节点关键词：子串匹配即可
-  const infoSubstring = ["剩余流量", "套餐到期", "距离下次", "expire", "traffic"];
-  // 有歧义的关键词：仅当出现在名称开头、或后面紧跟冒号时才判为信息节点
-  // 修复：避免"以下线路请选香港"这类正常节点因含"下线"被误杀
-  const infoAmbiguous = ["官网", "地址", "重置", "过期", "维护", "故障", "下线", "测试"];
+  const infoSubstring = infoNodeKeywords.substring;
+  const infoAmbiguous = infoNodeKeywords.ambiguous;
   const isInfoNode = (name) => {
     const lower = name.toLowerCase();
     if (infoSubstring.some((k) => lower.includes(k))) return true;
@@ -302,9 +389,8 @@ const main = (config, profileName) => {
   const hasUdpNodes = validProxies.some((p) => ["hysteria", "hysteria2", "tuic"].includes(String(p.type || "").toLowerCase()));
 
   // ================= 4. 地区分组 =================
-  const generalTestUrl = "http://www.gstatic.com/generate_204";
-  // 注意：该探测端点对机房 IP 可能返回 403，"探测失败"不完全等价于 AI 服务不可用
-  const aiTestUrl = "https://ios.chat.openai.com/public-api/mobile/server_status/v1";
+  const generalTestUrl = options.generalTestUrl;
+  const aiTestUrl = options.aiTestUrl;
   const builtinSet = new Set(builtinPolicies);
   // 组内成员去重（空订阅时 allNormal 的 DIRECT 与显式 DIRECT 会重复，重复成员可能让内核报错）
   const dedupe = (arr) => [...new Set(arr)];
@@ -318,9 +404,9 @@ const main = (config, profileName) => {
       return { name, type: "select", proxies, hidden, "interrupt-exist-connections": false };
     }
     return {
-      name, type, proxies, hidden, url: customUrl, interval: 900,
+      name, type, proxies, hidden, url: customUrl, interval: options.healthInterval,
       "expected-status": "200-299",
-      ...(type === "url-test" ? { tolerance: 50 } : {}),
+      ...(type === "url-test" ? { tolerance: options.urlTestTolerance } : {}),
       "interrupt-exist-connections": false,
       ...extra
     };
@@ -346,23 +432,11 @@ const main = (config, profileName) => {
   }
 
   // ================= 5. AI 分层 =================
-  // AI 排除：港/澳/中/回国/俄 等不受支持地区
-  // 硬排除（港/澳/俄）不被台湾豁免覆盖；软排除（中国/CN/回国）可被台湾豁免
-  const aiHardExcludeKw = ["香港", "HK", "Hong Kong", "HongKong", "澳门", "Macau", "俄罗斯", "RU", "Russia"];
-  const aiSoftExcludeKw = ["中国", "China", "CN", "回国", "Domestic"];
   // AI 质量评分：覆写阶段无法逐节点实测落地 IP（需 Sub-Store+HTTP-META 在订阅层检测打标），
   // 这里用名字 + 服务器域名双信号估算：静态住宅 > 家宽/星链 > 运营商域名 > 原生 > 专线 > 普通 > 机房/广播。
   // 服务器域名是名字之外的真实信号：comcast/softbank/hinet 等运营商域名多为家宽落地，
   // vultr/hetzner/dmit 等机房商家域名基本是数据中心 IP。
   const aiServerByName = new Map(validProxies.map((p) => [p.name, String(p.server || "")]));
-  const aiScoreRules = [
-    [100, /静态\s*(住宅|家宽)|static\s*residential/i],
-    [80, /住宅|家宽|宽带|家庭宽带|residential|星链|starlink/i],
-    [60, /(^|[^a-z])(comcast|xfinity|verizon|spectrum|charter|cox|frontier|centurylink|optimum|softbank|biglobe|hinet|chunghwa|seednet|singtel|starhub|unifi|maxis|telstra|optus|rogers|telus|shaw|virginmedia|talktalk|telekom|movistar|kpn|ziggo|telenor|telia|elisa)([^a-z]|$)/i],
-    [40, /原生|native|(^|[^a-z])isp([^a-z]|$)/i],
-    [20, /专线|iepl|iplc/i],
-    [-80, /机房|数据中心|广播|datacenter|data\s*center|hosting|broadcast|(^|[^a-z])(vultr|digitalocean|linode|hetzner|ovh|amazonaws|azure|oraclecloud|aliyun|tencentcloud|bandwagon|dmit|racknerd|buyvm|hostdare|leaseweb|contabo|netcup|scaleway|upcloud|kamatera|hostinger|psychz|quadranet|colocrossing|sharktech|vps|cloud)([^a-z]|$)/i]
-  ];
   const aiQualityScore = (name) => {
     const haystack = name + " " + (aiServerByName.get(name) || "");
     let score = 0;
@@ -370,8 +444,8 @@ const main = (config, profileName) => {
     return score;
   };
   // 地区 AI 友好度排序：直接复用 regions 的关键词，不再重复维护一份美国列表
-  const regionKw = (g) => regions.find((r) => r.group.includes(g)).kw;
-  const aiPriorityOrder = ["美国", "日本", "新加坡", "台湾", "德国"].map(regionKw);
+  const regionKw = (g) => (regions.find((r) => r.group.includes(g)) || { kw: [] }).kw;
+  const aiPriorityOrder = aiPriorityRegions.map(regionKw).filter((kws) => kws.length);
   const getAiRank = (name) => {
     const idx = aiPriorityOrder.findIndex((kws) => matchKeywords(name, kws));
     return idx === -1 ? 99 : idx;
@@ -401,7 +475,7 @@ const main = (config, profileName) => {
   const aiCascadeName = "🤖 AI 自动降级";
   const aiCascadeGroup = createTestGroup(
     aiCascadeName, "fallback", byQuality(aiPool), true, aiTestUrl,
-    { "max-failed-times": 3, interval: 900, lazy: true }
+    { "max-failed-times": 3, interval: options.healthInterval, lazy: options.healthLazy }
   );
 
   
@@ -409,7 +483,7 @@ const main = (config, profileName) => {
   config["mode"] = "rule";
   config["log-level"] = "warning";
   config["ipv6"] = true;
-  config["tcp-concurrent"] = false;
+  config["tcp-concurrent"] = options.tcpConcurrent;
   config["unified-delay"] = true;
   config["find-process-mode"] = "off";
   config["global-client-fingerprint"] = "chrome";
@@ -435,8 +509,8 @@ const main = (config, profileName) => {
   config["profile"] = Object.assign({}, config.profile, { "store-selected": true, "store-fake-ip": true });
   config["tun"] = Object.assign({}, config.tun, {
     enable: true,
-    stack: "mips",
-    mtu: 1500,
+    stack: options.tunStack,
+    mtu: options.tunMtu,
     "auto-route": true,
     "auto-redirect": true, // 仅 Linux/OpenWrt 生效，其他平台忽略
     "auto-detect-interface": true,
@@ -458,7 +532,7 @@ const main = (config, profileName) => {
     mmdb: geoxBase + "country.mmdb"
   };
   config["geo-auto-update"] = true;
-  config["geo-update-interval"] = 168;
+  config["geo-update-interval"] = options.geoUpdateInterval;
   config["sniffer"] = {
     enable: true, "force-dns-mapping": false, "parse-pure-ip": true, "override-destination": false,
     // 开启 HTTP/TLS 嗅探提取域名供规则匹配，目标 IP 交由顶层 override-destination: false 统一保护
@@ -467,7 +541,7 @@ const main = (config, profileName) => {
       // 有 UDP 系节点时 QUIC 不拦截，嗅探 QUIC 域名供规则匹配；无 UDP 节点时 QUIC 已被规则丢弃无需嗅探
       ...(hasUdpNodes ? { QUIC: { ports: [443] } } : {})
     },
-    "skip-domain": ["+.push.apple.com", "+.mijia.iot.mi.com", ...customDirectList.map((d) => "+." + d)],
+    "skip-domain": [...fakeIpWhitelist.map((d) => "+." + d), ...customDirectList.map((d) => "+." + d)],
     "skip-dst-address": [
       "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
       "169.254.0.0/16", "100.64.0.0/10",
@@ -481,12 +555,10 @@ const main = (config, profileName) => {
   // ================= 7. DNS =================
   // DoH 末尾 "#DNS" 表示通过下方策略组 "DNS" 发起查询，不可删除该组
   // 修复：1.0.0.1 是 Cloudflare 副地址而非 Google，与 1.1.1.1 同属一家、无冗余；改回 Google 8.8.8.8
-  const dnsGoogle = "https://8.8.8.8/dns-query#DNS";
-  const dnsCloudflare = "https://1.1.1.1/dns-query#DNS";
-  const cnDns = ["223.5.5.5", "119.29.29.29"]; // 明文 IP：仅用于 bootstrap（解析 DoH 域名本身），必须是 IP
-  // 安全修复：国内域名解析改用国内 DoH（加密），运营商看不到查询内容、无法劫持明文 53
-  // 末尾 IP 形式 DoH 兜底：阿里 DoH 证书含 IP SAN，bootstrap 双挂时仍可加密解析
-  const cnDoh = ["https://dns.alidns.com/dns-query", "https://doh.pub/dns-query", "https://223.5.5.5/dns-query"];
+  const dnsGoogle = dnsServers.overseas[0] + "#DNS";
+  const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";
+  const cnDns = dnsServers.bootstrap;
+  const cnDoh = dnsServers.cnDoh;
   config["dns"] = {
     enable: true, ipv6: true,
     "prefer-h3": false,
@@ -497,7 +569,7 @@ const main = (config, profileName) => {
     "fake-ip-filter-mode": "blacklist",
     "fake-ip-filter": [
       "geosite:private", "geosite:category-ntp", "*.lan", "*.local", "localhost",
-      "*.arpa", "*.cn", "geosite:cn", "+.push.apple.com", "+.mijia.iot.mi.com",
+      "*.arpa", "*.cn", "geosite:cn", ...fakeIpWhitelist.map((d) => "+." + d),
       ...customDirectList.map((d) => "+." + d)
     ],
     "use-hosts": true, "use-system-hosts": true, "respect-rules": true,
@@ -560,13 +632,11 @@ const main = (config, profileName) => {
     createTestGroup("🔯 故障转移", "fallback", allNormal, false),
     // 修复：默认 REJECT，广告拦截开箱即用；想放行广告可手动切 DIRECT
     createSelectGroup("🎬 视频广告", ["REJECT", "DIRECT"]),
-    // 流媒体解锁探测（省电版）：隐藏 url-test 组，lazy 仅看视频时探测、900s 间隔；
+    // 流媒体解锁探测（省电版）：隐藏 url-test 组，lazy 仅看视频时探测；名单在顶部 streamProbeGroups
     // 状态码判断为近似解锁检测（Disney 403 较准，Netflix 为可达性近似），不保证解锁
-    createTestGroup("🎥 Netflix自动", "url-test", allNormal, true,
-      "https://www.netflix.com/favicon.ico", { "max-failed-times": 3, lazy: true, tolerance: 100 }),
-    createTestGroup("🎥 Disney自动", "url-test", allNormal, true,
-      "https://www.disneyplus.com/favicon.ico", { "max-failed-times": 3, lazy: true, tolerance: 100 }),
-    createSelectGroup("🎥 流媒体", ["🎥 Netflix自动", "🎥 Disney自动", ...appSelectList]),
+    ...streamProbeGroups.map((g) => createTestGroup(g.name, "url-test", allNormal, true,
+      g.url, { "max-failed-times": 3, lazy: options.healthLazy, tolerance: 100 })),
+    createSelectGroup("🎥 流媒体", [...streamProbeGroups.map((g) => g.name), ...appSelectList]),
     aiCascadeGroup,
     createSelectGroup("🤖 智能 AI", aiSelectList),
     createSelectGroup("🐟 漏网之鱼", ["🌍 总出口", "♻️ 自动选择", "🔯 故障转移", "👋 手动切换", ...relayEntry, ...activeRegionGroups, "DIRECT"]),
@@ -588,9 +658,9 @@ const main = (config, profileName) => {
         if (g.name === "♻️ 自动选择" || g.name === "🔯 故障转移") {
           g.type = g.name === "♻️ 自动选择" ? "url-test" : "fallback";
           g.url = generalTestUrl;
-          g.interval = 900;
+          g.interval = options.healthInterval;
           g["expected-status"] = "200-299";
-          if (g.type === "url-test") g.tolerance = 50;
+          if (g.type === "url-test") g.tolerance = options.urlTestTolerance;
         }
       });
     }
@@ -601,17 +671,13 @@ const main = (config, profileName) => {
   const geoipBase = "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/";
   const mrs = (base, file, behavior) => ({
     type: "http", format: "mrs", behavior,
-    url: base + file + ".mrs", path: "./ruleset/" + file + ".mrs", interval: 86400,
+    url: base + file + ".mrs", path: "./ruleset/" + file + ".mrs", interval: options.ruleSetInterval,
     // 规则集经总出口下载，避免 jsdelivr 直连被墙/污染导致更新失败；已有缓存时下载失败不影响现有规则
     proxy: "🌍 总出口"
   });
-  config["rule-providers"] = {
-    ADS: mrs(geositeBase, "category-ads-all", "domain"),
-    AI: mrs(geositeBase, "category-ai-!cn", "domain"),
-    STREAM: mrs(geositeBase, "category-media", "domain"),
-    TELEGRAM_IP: mrs(geoipBase, "telegram", "ipcidr"),
-    CN_IP: mrs(geoipBase, "cn", "ipcidr")
-  };
+  config["rule-providers"] = Object.fromEntries(ruleProviders.map((r) => [
+    r.name, mrs(r.type === "geoip" ? geoipBase : geositeBase, r.file, r.type === "geoip" ? "ipcidr" : "domain")
+  ]));
 
   // ================= 10. 规则 =================
   config["rules"] = [
@@ -639,22 +705,12 @@ const main = (config, profileName) => {
     "DST-PORT,3478,REJECT-DROP",
     "DST-PORT,5349,REJECT-DROP",
     "DST-PORT,19302-19309,REJECT-DROP",
-    // 域名拦截(冗余保险,覆盖 Google/Cloudflare 常用 STUN)
-    "DOMAIN-SUFFIX,stun.l.google.com,REJECT-DROP",
-    "DOMAIN-SUFFIX,stun1.l.google.com,REJECT-DROP",
-    "DOMAIN-SUFFIX,stun2.l.google.com,REJECT-DROP",
-    "DOMAIN-SUFFIX,stun3.l.google.com,REJECT-DROP",
-    "DOMAIN-SUFFIX,stun4.l.google.com,REJECT-DROP",
-    "DOMAIN-SUFFIX,stun.cloudflare.com,REJECT-DROP",
+    // 域名拦截(冗余保险,覆盖 Google/Cloudflare 常用 STUN)，名单在顶部 stunDomainList
+    ...stunDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",REJECT-DROP"),
     "DOMAIN-REGEX,^stun[0-9]*\\.,REJECT-DROP",
     "DOMAIN-REGEX,^turn[0-9]*\\.,REJECT-DROP",
     // 拦截浏览器/应用自带 DoH，强制回落本地 DNS（防 DNS 泄露/绕过分流）；REJECT 快速失败避免等超时
-    ...["dns.google", "cloudflare-dns.com", "chrome.cloudflare-dns.com", "mozilla.cloudflare-dns.com",
-      "security.cloudflare-dns.com", "family.cloudflare-dns.com", "one.one.one.one",
-      "dns.quad9.net", "dns9.quad9.net", "dns10.quad9.net", "dns11.quad9.net",
-      "doh.opendns.com", "dns.adguard-dns.com", "unfiltered.adguard-dns.com", "family.adguard-dns.com",
-      "doh.cleanbrowsing.org", "dns.nextdns.io", "dns.controld.com", "doh.libredns.gr"
-    ].map((d) => "DOMAIN," + d + ",REJECT"),
+    ...dohBlockList.map((d) => "DOMAIN," + d + ",REJECT"),
     "DOMAIN-SUFFIX,dns.mullvad.net,REJECT",
 
     // 广告白名单优先放行（防误伤卡视频），其余广告规则排在自定义直连之前

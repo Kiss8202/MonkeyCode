@@ -226,6 +226,16 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("无落地时不生成中转组/克隆", !group(cfg2, "🔀 链式中转") && cfg2.proxies.length === 1);
 }
 {
+  // 顶部配置区可编辑：加地区/探测组自动生成
+  let injected = code
+    .replace("// 新地区加在这里，例如：", '{ group: "🇰🇷 韩国节点", speed: "⚡️ 🇰🇷 韩国 - 自动测速", kw: ["韩国", "KR", "Seoul"] },')
+    .replace('// { name: "🎥 HBO自动"', '{ name: "🎥 HBO自动"');
+  const main2 = new Function(injected + "\nreturn main;")();
+  const cfg = main2({ proxies: [node("韩国 Seoul 01"), node("美国 01")] });
+  check("顶部加地区自动生成地区组", !!group(cfg, "🇰🇷 韩国节点"));
+  check("顶部加探测组自动进流媒体选项", !!group(cfg, "🎥 HBO自动") && group(cfg, "🎥 流媒体").proxies.includes("🎥 HBO自动"));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
