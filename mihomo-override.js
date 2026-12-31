@@ -121,7 +121,7 @@ const main = (config, profileName) => {
   // 固定策略组名 + 内置策略：预先占位，防止节点改名后与组名撞名
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
   const fixedGroupNames = [
-    "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🚀 链式前置",
+    "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🔀 链式中转", "🚀 链式前置",
     "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", "🎥 Netflix自动", "🎥 Disney自动",
     "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
@@ -215,7 +215,7 @@ const main = (config, profileName) => {
   // 修复：已带 [type] 标签时不重复追加，脚本重复执行保持幂等
   const tagProtocol = (p) =>
     (p.type && !p.name.endsWith(`[${p.type}]`)) ? `${p.name} [${p.type}]` : p.name;
-  const relayNodes = [], normalNodes = [];
+  const relayNodes = [], normalNodes = [], existingTransit = [];
   const usedNames = new Set([...builtinPolicies, ...fixedGroupNames, ...regions.flatMap((r) => [r.group, r.speed])]);
   const makeUnique = (n) => {
     if (!usedNames.has(n)) { usedNames.add(n); return n; }
@@ -236,6 +236,13 @@ const main = (config, profileName) => {
     if (p["udp"] === undefined) p["udp"] = true;
     const oldName = p.name;
     p.name = p.name.trim();
+    // 脚本重复执行时，已生成的中转克隆原样保留，不当落地节点重命名、也不再克隆
+    if (p.name.startsWith("🔀 中转 - ") && p["dialer-proxy"]) {
+      p.name = makeUnique(p.name);
+      existingTransit.push(p.name);
+      if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);
+      return;
+    }
     const isRelayByName = relayMarker.test(p.name);
     if (isRelayByName || p["dialer-proxy"]) {
       let cleanName = p.name;
@@ -248,7 +255,9 @@ const main = (config, profileName) => {
         // 修复：订阅自带 dialer-proxy 的节点保留原链式语义，改名后再重映射
         p._originalDialer = p["dialer-proxy"];
       } else {
-        p["dialer-proxy"] = "🚀 链式前置";
+        // 落地经中转组拨号：中转组默认选「🚀 链式前置」即跳过中转（前置→落地），
+        // 需要时在中转组选一个节点，链路变前置→中转→落地
+        p["dialer-proxy"] = "🔀 链式中转";
       }
       relayNodes.push(p.name);
     } else {
@@ -265,10 +274,25 @@ const main = (config, profileName) => {
       const mapped = renameMap.get(p._originalDialer);
       // 修复：订阅显式写 dialer-proxy: DIRECT 时保留原语义，不改成统一前置
       p["dialer-proxy"] = p._originalDialer === "DIRECT" ? "DIRECT"
-        : (mapped && mapped !== p.name && !relaySet.has(mapped)) ? mapped : "🚀 链式前置";
+        : (mapped && mapped !== p.name && !relaySet.has(mapped)) ? mapped : "🔀 链式中转";
       delete p._originalDialer;
     }
   });
+  // 中转克隆：每个普通节点克隆一份并经前置组拨号，供「🔀 链式中转」组选择；
+  // 原节点不受影响，平时仍可单独直连使用。无落地节点时不生成，避免节点列表翻倍。
+  const transitNodes = [...existingTransit];
+  if (relayNodes.length) {
+    const byName = new Map(validProxies.map((p) => [p.name, p]));
+    normalNodes.forEach((name) => {
+      if (existingTransit.includes("🔀 中转 - " + name)) return;
+      const src = byName.get(name);
+      if (!src) return;
+      const clone = { ...src, name: makeUnique("🔀 中转 - " + name), "dialer-proxy": "🚀 链式前置" };
+      delete clone._originalDialer;
+      transitNodes.push(clone.name);
+      validProxies.push(clone);
+    });
+  }
   config.proxies = validProxies;
 
   const allNormal = normalNodes.length ? normalNodes : ["DIRECT"];
@@ -515,6 +539,8 @@ const main = (config, profileName) => {
   const appSelectList = ["♻️ 自动选择", "👋 手动切换", ...relayEntry, ...activeRegionGroups, ...allNormal, "DIRECT"];
   const relayGroups = hasRelay ? [
     createSelectGroup("🔗 链式落地", relayNodes),
+    // 中转组默认选前置组=不走中转；选克隆节点则前置→中转→落地
+    createSelectGroup("🔀 链式中转", ["🚀 链式前置", ...transitNodes]),
     createSelectGroup("🚀 链式前置", ["♻️ 自动选择", ...activeRegionGroups, ...normalNodes, "DIRECT"])
   ] : [];
   config["proxy-groups"] = [

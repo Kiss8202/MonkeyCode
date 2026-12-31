@@ -72,7 +72,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     node("落地A", "vless", { "dialer-proxy": "同名" })
   ]});
   const relay = cfg.proxies.find(p => p.name.includes("落地A"));
-  check("dialer引用歧义旧名时回退前置组", relay["dialer-proxy"] === "🚀 链式前置", relay["dialer-proxy"]);
+  check("dialer引用歧义旧名时回退中转组", relay["dialer-proxy"] === "🔀 链式中转", relay["dialer-proxy"]);
   // 唯一旧名正常重映射
   const cfg2 = main({ proxies: [node("前置B"), node("落地C", "vless", { "dialer-proxy": "前置B" })] });
   const relay2 = cfg2.proxies.find(p => p.name.includes("落地C"));
@@ -209,6 +209,21 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     const target = r.split(",").slice(-1)[0] === "no-resolve" ? r.split(",").slice(-2)[0] : r.split(",").slice(-1)[0];
     return ["DIRECT", "REJECT", "REJECT-DROP", "PASS"].includes(target) || cfg["proxy-groups"].some(g => g.name === target);
   }));
+}
+{
+  // 可选中转层：默认跳过，选克隆节点变前置→中转→落地
+  const cfg = main({ proxies: [node("香港 01"), node("日本 01"), node("链式落地 - 美国住宅")] });
+  const transit = group(cfg, "🔀 链式中转");
+  check("中转组默认跳过中转", transit && transit.proxies[0] === "🚀 链式前置");
+  check("中转组含克隆节点", transit.proxies.some(n => n.startsWith("🔀 中转 - 香港")));
+  const relay = cfg.proxies.find(p => p.name.includes("链式落地"));
+  check("落地经中转组拨号", relay["dialer-proxy"] === "🔀 链式中转");
+  const clone = cfg.proxies.find(p => p.name.startsWith("🔀 中转 - 香港"));
+  check("中转克隆经前置组拨号", clone && clone["dialer-proxy"] === "🚀 链式前置");
+  const orig = cfg.proxies.find(p => p.name.startsWith("香港 01"));
+  check("原节点不受克隆影响", orig && !orig["dialer-proxy"]);
+  const cfg2 = main({ proxies: [node("香港 01")] });
+  check("无落地时不生成中转组/克隆", !group(cfg2, "🔀 链式中转") && cfg2.proxies.length === 1);
 }
 {
   // 性能冒烟: 3000 节点
