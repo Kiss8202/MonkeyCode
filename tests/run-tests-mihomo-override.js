@@ -328,13 +328,23 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("provider-only流媒体/AI/漏网/自定义组挂use",
     ["🎥 流媒体", "🤖 智能 AI", "🐟 漏网之鱼", "🎯 Google 分流"]
       .every(n => JSON.stringify(group(cfgP, n).use) === '["p1"]'));
-  check("provider-only AI组保留DIRECT兜底", group(cfgP, "🤖 智能 AI").proxies.includes("DIRECT"));
+  check("provider-only AI组无DIRECT噪音", !group(cfgP, "🤖 智能 AI").proxies.includes("DIRECT"));
   const cfgD = main({ proxies: [node(" 节点A "), node("落地B", "vless", { "dialer-proxy": "节点A" })] });
   check("空格节点名dialer重映射命中",
     cfgD.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "节点A [vless]",
     JSON.stringify(cfgD.proxies.map(p => [p.name, p["dialer-proxy"]])));
   const cfgT = main({ proxies: [node("美国 01")], "external-controller-tls": "LOCALHOST:9443" });
   check("TLS控制器LOCALHOST不误删", cfgT["external-controller-tls"] === "LOCALHOST:9443");
+}
+{
+  // 外部审计第五轮复核修复（2027-01-01）
+  const cfgG = main({ proxies: [node("美国 01"), node("落地B", "vless", { "dialer-proxy": "♻️ 自动选择" })] });
+  check("dialer指向策略组保留", cfgG.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "♻️ 自动选择");
+  const cfgI = main({ proxies: [node("美国 01"), node("落地C", "vless", { "dialer-proxy": "🇩🇪 德国节点" })] });
+  check("dialer指向未激活地区组回退中转", cfgI.proxies.find(p => p.name.includes("落地C"))["dialer-proxy"] === "🔀 链式中转");
+  const frozen = Object.freeze(node("美国 01"));
+  const cfgF = main({ proxies: [frozen] });
+  check("冻结节点对象不抛错且改名生效", cfgF.proxies[0].name === "美国 01 [vless]" && frozen.name === "美国 01");
 }
 {
   // 性能冒烟: 3000 节点

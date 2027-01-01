@@ -389,10 +389,11 @@ const main = (config, profileName) => {
     );
   };
   // 修复：无 type 的条目不是合法节点，留着会让内核整份配置加载失败，直接过滤
+  // 浅拷贝：宿主可能传入冻结对象（严格模式赋值抛错），也不应原地改宿主的 config
   const validProxies = rawProxies.filter(
-    (p) => p && typeof p.name === "string" && p.name.trim() &&
+    (p) => p && !Array.isArray(p) && typeof p.name === "string" && p.name.trim() &&
       typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)
-  );
+  ).map((p) => ({ ...p }));
 
   // 修复：已带 [type] 标签时不重复追加，脚本重复执行保持幂等
   const tagProtocol = (p) => {
@@ -454,12 +455,20 @@ const main = (config, profileName) => {
   // 第二遍：把原有 dialer-proxy 指向重映射到改名后的节点
   // 目标缺失 / 指向自身 / 指向另一个链式节点（可能成环）时，回退到统一前置组
   const relaySet = new Set(relayNodes);
+  // dialer-proxy 指向策略组是合法的级联配置，保留原样；只认实际会生成的组：
+  // 固定组/自定义组 + 有匹配节点的地区组。链式落地组本身排除（指向它必然成环）
+  const activeRegionNames = regions
+    .filter((r) => normalNodes.some((n) => matchKeywords(n, r.kw)))
+    .flatMap((r) => [r.group, r.speed]);
+  const validGroupSet = new Set([...fixedGroupNames, ...activeRegionNames]);
+  validGroupSet.delete("🔗 链式落地");
   validProxies.forEach((p) => {
     if (p._originalDialer !== undefined) {
       const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;
       const mapped = renameMap.get(origDialer);
       // 修复：订阅显式写 dialer-proxy: DIRECT 时保留原语义，不改成统一前置
       p["dialer-proxy"] = origDialer === "DIRECT" ? "DIRECT"
+        : validGroupSet.has(origDialer) ? origDialer
         : (mapped && mapped !== p.name && !relaySet.has(mapped)) ? mapped : "🔀 链式中转";
       delete p._originalDialer;
     }
@@ -756,9 +765,9 @@ const main = (config, profileName) => {
             || probe || g.name === aiCascadeName
             || customRouteGroups.some((c) => c.name === g.name)) {
           g.use = providerNames;
-          // 手动切换里的 DIRECT 是 allNormal 退化出的占位噪音，清掉；
-          // 流媒体/AI 组的 DIRECT 是有意保留的兜底选项，不动
-          if (g.name === "👋 手动切换" && Array.isArray(g.proxies)) {
+          // 手动切换/AI 组里的 DIRECT 是 allNormal 退化出的占位噪音（普通模式 AI 组无 DIRECT），清掉；
+          // 流媒体组的 DIRECT 是有意保留的兜底选项，不动
+          if ((g.name === "👋 手动切换" || g.name === "🤖 智能 AI") && Array.isArray(g.proxies)) {
             g.proxies = g.proxies.filter((x) => x !== "DIRECT");
             if (!g.proxies.length) delete g.proxies;
           }

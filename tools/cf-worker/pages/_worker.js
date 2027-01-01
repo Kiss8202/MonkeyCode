@@ -3540,8 +3540,8 @@ var main = (config, profileName) => {
     );
   };
   const validProxies = rawProxies.filter(
-    (p) => p && typeof p.name === "string" && p.name.trim() && typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)
-  );
+    (p) => p && !Array.isArray(p) && typeof p.name === "string" && p.name.trim() && typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)
+  ).map((p) => ({ ...p }));
   const tagProtocol = (p) => {
     if (!p.type) return p.name;
     const base = p.name.replace(/\s+#\d+$/, "");
@@ -3599,11 +3599,14 @@ var main = (config, profileName) => {
     if (oldNameCount.get(oldName) === 1) renameMap.set(oldName, p.name);
   });
   const relaySet = new Set(relayNodes);
+  const activeRegionNames = regions.filter((r) => normalNodes.some((n) => matchKeywords(n, r.kw))).flatMap((r) => [r.group, r.speed]);
+  const validGroupSet = /* @__PURE__ */ new Set([...fixedGroupNames, ...activeRegionNames]);
+  validGroupSet.delete("\u{1F517} \u94FE\u5F0F\u843D\u5730");
   validProxies.forEach((p) => {
     if (p._originalDialer !== void 0) {
       const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;
       const mapped = renameMap.get(origDialer);
-      p["dialer-proxy"] = origDialer === "DIRECT" ? "DIRECT" : mapped && mapped !== p.name && !relaySet.has(mapped) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
+      p["dialer-proxy"] = origDialer === "DIRECT" ? "DIRECT" : validGroupSet.has(origDialer) ? origDialer : mapped && mapped !== p.name && !relaySet.has(mapped) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
       delete p._originalDialer;
     }
   });
@@ -3897,7 +3900,7 @@ var main = (config, profileName) => {
           "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C"
         ].includes(g.name) || probe || g.name === aiCascadeName || customRouteGroups.some((c) => c.name === g.name)) {
           g.use = providerNames;
-          if (g.name === "\u{1F44B} \u624B\u52A8\u5207\u6362" && Array.isArray(g.proxies)) {
+          if ((g.name === "\u{1F44B} \u624B\u52A8\u5207\u6362" || g.name === "\u{1F916} \u667A\u80FD AI") && Array.isArray(g.proxies)) {
             g.proxies = g.proxies.filter((x) => x !== "DIRECT");
             if (!g.proxies.length) delete g.proxies;
           }
