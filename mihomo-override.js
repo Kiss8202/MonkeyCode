@@ -49,6 +49,8 @@ const main = (config, profileName) => {
     "yt3.ggpht.com",
     "yt4.ggpht.com",
   ] },
+    // 注意：不要把 googleapis.com 整域加进分流组，各子域名归属不同
+    // （youtubei 走 YouTube 组、generativelanguage 走 AI 组），保持子域名单独归组
     { name: "🎯 GoogLe 分流", domains: [
       "google.com",
       "gstatic.com",
@@ -57,7 +59,8 @@ const main = (config, profileName) => {
     { name: "🎯 PikPak 分流", domains: [
       "mypikpak.com", "mypikpak.net", "pikpakdrive.com", "pikpak.me",
     ] },
-    // 注意：下面两组组名被规则区的 GEOSITE/IP 规则引用，不要改名（改名需同步改规则区）
+    // 注意：下面两组组名被规则区的 GEOSITE/IP 规则引用，改名会使兜底规则自动失效；
+    // 整组删掉也可以，兜底规则会随之消失，不会留悬空引用
     { name: "🎯 Telegram 分流", domains: [
       "t.me", "tdesktop.com", "telegra.ph", "telegram.me", "telegram.org", "telesco.pe",
     ] },
@@ -103,7 +106,6 @@ const main = (config, profileName) => {
     "x.com", "twitter.com", "t.co", "twimg.com", "pscp.tv",
     // YouTube（已被 YouTube 分流组先命中，这里作兜底：删掉该组后仍走流媒体）
     "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com",
-    "fonts.googleapis.com",
     // 新流媒体域名加在这里，例如：
     // "netflix.com", "disneyplus.com",
   ];
@@ -837,11 +839,14 @@ const main = (config, profileName) => {
     "GEOSITE,youtube,🎥 流媒体",
     ...streamDomainList.map((d) => "DOMAIN-SUFFIX," + d + ",🎥 流媒体"),
     "RULE-SET,STREAM,🎥 流媒体",
-    // Telegram 域名在自定义分流组里；geosite 与 IP 段（TG 直连 IP 连接）指向同一组
-    "GEOSITE,telegram,🎯 Telegram 分流",
-    "RULE-SET,TELEGRAM_IP,🎯 Telegram 分流,no-resolve",
-    // GitHub 域名在自定义分流组里；geosite 兜底指向同一组
-    "GEOSITE,github,🎯 GitHub 分流",
+    // Telegram/GitHub 兜底规则仅在对应自定义组存在时生成，删组不留悬空引用
+    ...(customRouteGroups.some((g) => g.name === "🎯 Telegram 分流") ? [
+      "GEOSITE,telegram,🎯 Telegram 分流",
+      "RULE-SET,TELEGRAM_IP,🎯 Telegram 分流,no-resolve",
+    ] : []),
+    ...(customRouteGroups.some((g) => g.name === "🎯 GitHub 分流") ? [
+      "GEOSITE,github,🎯 GitHub 分流",
+    ] : []),
     "GEOIP,CN,DIRECT,no-resolve",
     "MATCH,🐟 漏网之鱼"
   ];

@@ -311,6 +311,16 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("海外DoH只剩一个不重复", cfgD.dns.nameserver.length === 1, JSON.stringify(cfgD.dns.nameserver));
 }
 {
+  // 外部审计第三轮：删自定义组不留悬空规则、fonts 不走流媒体
+  const variant = (mutate) => new Function(mutate(code) + "\nreturn main;")();
+  const cfgDel = variant(c => c.replace(/\{ name: "🎯 Telegram 分流"[^}]*\},/, ""))({ proxies: [node("美国 01")] });
+  check("删Telegram组无悬空规则", !cfgDel.rules.some(r => r.includes("Telegram 分流")));
+  const cfgKeep = main({ proxies: [node("美国 01")] });
+  check("Telegram/GitHub兜底规则保留", cfgKeep.rules.includes("GEOSITE,telegram,🎯 Telegram 分流") &&
+    cfgKeep.rules.includes("GEOSITE,github,🎯 GitHub 分流"));
+  check("fonts.googleapis.com不走流媒体", !cfgKeep.rules.some(r => r.includes("fonts.googleapis.com")));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();
