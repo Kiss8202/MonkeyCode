@@ -240,7 +240,9 @@ const main = (config, profileName) => {
     };
     dnsServers.overseas = cleanDoH(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
     dnsServers.cnDoh = cleanDoH(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
-    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
+    const isIpLiteral = (x) => /^(\d{1,3}\.){3}\d{1,3}$/.test(x) || /^[0-9a-f]*:[0-9a-f:]+$/i.test(x);
+    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]).filter(isIpLiteral);
+    if (!dnsServers.bootstrap.length) dnsServers.bootstrap = ["223.5.5.5"];
     regions = (Array.isArray(regions) ? regions : [])
       .map((r) => r && ({ ...r, kw: Array.isArray(r.kw) ? r.kw.filter((k) => typeof k === "string" && k.trim()) : [] }))
       .filter((r) => r && typeof r.group === "string" && r.group.trim() &&
@@ -277,25 +279,24 @@ const main = (config, profileName) => {
 
   // 固定策略组名 + 内置策略：预先占位，防止节点改名后与组名撞名
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
-  const fixedGroupNames = [
+  const coreFixedNames = [
     "DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🔀 链式中转", "🚀 链式前置",
-    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体", ...streamProbeGroups.map((g) => g.name),
+    "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体",
     "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼",
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
-
-  // 组名冲突过滤：地区组/探测组与固定组或彼此重名时丢弃后者，避免重复 proxy-groups
+  // 组名冲突过滤（须在 fixedGroupNames 构建前）：探测组让位于固定组与地区组，
+  // 地区组让位于固定组与已保留探测组，避免重复 proxy-groups 或误杀核心组
   {
-    const coreFixed = new Set(["DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🔀 链式中转", "🚀 链式前置",
-      "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体",
-      "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼", "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"]);
+    const coreFixed = new Set(coreFixedNames);
+    const regionNames = new Set(regions.flatMap((r) => [r.group, r.speed]));
     const seenProbe = new Set();
     streamProbeGroups = streamProbeGroups.filter((g) => {
-      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || seenProbe.has(g.name)) return false;
+      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || regionNames.has(g.name) || seenProbe.has(g.name)) return false;
       seenProbe.add(g.name);
       return true;
     });
-    const seenRegion = new Set([...builtinPolicies, ...fixedGroupNames]);
+    const seenRegion = new Set([...builtinPolicies, ...coreFixedNames, ...streamProbeGroups.map((g) => g.name)]);
     regions = regions.filter((r) => {
       if (seenRegion.has(r.group) || seenRegion.has(r.speed) || r.group === r.speed) return false;
       seenRegion.add(r.group);
@@ -303,6 +304,8 @@ const main = (config, profileName) => {
       return true;
     });
   }
+
+  const fixedGroupNames = [...coreFixedNames, ...streamProbeGroups.map((g) => g.name)];
 
   // ================= 1.1 自定义区输入校验 =================
   // 修复：手写域名带空格/大写/+./*. 前缀或写错格式时，原样拼进规则会让内核整份配置加载失败；
@@ -391,8 +394,11 @@ const main = (config, profileName) => {
   );
 
   // 修复：已带 [type] 标签时不重复追加，脚本重复执行保持幂等
-  const tagProtocol = (p) =>
-    (p.type && !p.name.endsWith(`[${p.type}]`)) ? `${p.name} [${p.type}]` : p.name;
+  const tagProtocol = (p) => {
+    if (!p.type) return p.name;
+    const base = p.name.replace(/\s+#\d+$/, "");
+    return base.endsWith(`[${p.type}]`) ? p.name : `${base} [${p.type}]${p.name.slice(base.length)}`;
+  };
   const relayNodes = [], normalNodes = [], existingTransit = [];
   const usedNames = new Set([...builtinPolicies, ...fixedGroupNames, ...regions.flatMap((r) => [r.group, r.speed])]);
   const makeUnique = (n) => {
@@ -647,8 +653,7 @@ const main = (config, profileName) => {
 
   // ================= 7. DNS =================
   // DoH 末尾 "#DNS" 表示通过下方策略组 "DNS" 发起查询，不可删除该组；服务器名单在顶部 dnsServers
-  const dnsGoogle = dnsServers.overseas[0] + "#DNS";
-  const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";
+  const overseasDns = [...new Set(dnsServers.overseas.slice(0, 2).map((x) => x + "#DNS"))];
   const cnDns = dnsServers.bootstrap;
   const cnDoh = dnsServers.cnDoh;
   config["dns"] = {
@@ -672,7 +677,7 @@ const main = (config, profileName) => {
     // follow-policy 保持 true：命中下方 policy 的域名优先按 policy 解析
     "direct-nameserver": cnDoh,
     "direct-nameserver-follow-policy": true,
-    nameserver: [dnsGoogle, dnsCloudflare],
+    nameserver: [...overseasDns],
     "nameserver-policy": {
       // 安全修复：私有/内网域名走系统解析，不再发给公网 DoH 泄露内网命名
       "geosite:private": ["system"],
@@ -680,12 +685,12 @@ const main = (config, profileName) => {
       ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
-      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
+      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [...overseasDns]]))),
       // AI 域名固定走境外 DoH，防污染且与 AI 出口一致
-      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
-      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
-      "+.googleapis.com": [dnsGoogle, dnsCloudflare],
-      "+.gstatic.com": [dnsGoogle, dnsCloudflare],
+      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [...overseasDns]])),
+      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [...overseasDns]])),
+      "+.googleapis.com": [...overseasDns],
+      "+.gstatic.com": [...overseasDns],
       // "+.netflix.com": ["5.5.5.5#🌍 总出口"],
       // "+.nflxvideo.net": ["5.5.5.5#🌍 总出口"],
       // "+.nflximg.net": ["5.5.5.5#🌍 总出口"],
@@ -757,6 +762,7 @@ const main = (config, profileName) => {
           g["expected-status"] = "200-299";
           if (g.type === "url-test") g.tolerance = probe ? 100 : options.urlTestTolerance;
           if (probe || g.name === aiCascadeName) g["max-failed-times"] = 3;
+          delete g.proxies; // 只用 provider 节点参与测速/降级，DIRECT 不参与竞争
         }
       });
     }

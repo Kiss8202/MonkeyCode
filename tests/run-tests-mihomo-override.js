@@ -290,6 +290,27 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("评分正则g标志被过滤", group(cfgG, "🤖 AI 自动降级").proxies.length === 3);
 }
 {
+  // 外部审计第二轮复核修复（2027-01-01）
+  const variant = (mutate) => new Function(mutate(code) + "\nreturn main;")();
+  const cfgP = main({ "proxy-providers": { p1: { type: "http", url: "https://example.com/sub" } } });
+  check("provider-only测速组无DIRECT残留",
+    ["♻️ 自动选择", "🔯 故障转移", "🎥 Netflix自动", "🤖 AI 自动降级"]
+      .every(n => !group(cfgP, n).proxies && JSON.stringify(group(cfgP, n).use) === '["p1"]'));
+  const cfg1 = main({ proxies: [node("美国 A", "vmess"), node("美国 A", "vmess")] });
+  const cfg2 = main(clone(cfg1));
+  check("同名节点重复执行名字稳定",
+    JSON.stringify(cfg2.proxies.map(p => p.name)) === JSON.stringify(cfg1.proxies.map(p => p.name)),
+    JSON.stringify(cfg2.proxies.map(p => p.name)));
+  const cfgR = variant(c => c.replace('{ name: "🎥 Netflix自动"', '{ name: "🇭🇰 香港节点"'))({ proxies: [node("香港 01")] });
+  check("探测组与地区组重名时地区组保留",
+    group(cfgR, "🇭🇰 香港节点").type === "select" && !cfgR["proxy-groups"].some(g => g.url && g.url.includes("netflix")));
+  const cfgB = variant(c => c.replace('bootstrap: ["223.5.5.5", "119.29.29.29"]', 'bootstrap: ["dns.alidns.com"]'))({ proxies: [node("美国 01")] });
+  check("bootstrap写域名回退IP", JSON.stringify(cfgB.dns["default-nameserver"]) === '["223.5.5.5"]');
+  const cfgD = variant(c => c.replace('overseas: ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]',
+    'overseas: ["https://8.8.8.8/dns-query"]'))({ proxies: [node("美国 01")] });
+  check("海外DoH只剩一个不重复", cfgD.dns.nameserver.length === 1, JSON.stringify(cfgD.dns.nameserver));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

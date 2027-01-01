@@ -3396,7 +3396,9 @@ var main = (config, profileName) => {
     };
     dnsServers.overseas = cleanDoH(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
     dnsServers.cnDoh = cleanDoH(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
-    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
+    const isIpLiteral = (x) => /^(\d{1,3}\.){3}\d{1,3}$/.test(x) || /^[0-9a-f]*:[0-9a-f:]+$/i.test(x);
+    dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]).filter(isIpLiteral);
+    if (!dnsServers.bootstrap.length) dnsServers.bootstrap = ["223.5.5.5"];
     regions = (Array.isArray(regions) ? regions : []).map((r) => r && { ...r, kw: Array.isArray(r.kw) ? r.kw.filter((k) => typeof k === "string" && k.trim()) : [] }).filter((r) => r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() && r.kw.length);
     streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) => g && typeof g.name === "string" && g.name.trim() && !/[,\r\n]/.test(g.name) && typeof g.url === "string" && /^https?:\/\//.test(g.url));
     aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) => Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp && !r[1].global && !r[1].sticky);
@@ -3425,7 +3427,7 @@ var main = (config, profileName) => {
     });
   }
   const builtinPolicies = ["DIRECT", "REJECT", "PASS"];
-  const fixedGroupNames = [
+  const coreFixedNames = [
     "DNS",
     "\u{1F30D} \u603B\u51FA\u53E3",
     "\u{1F44B} \u624B\u52A8\u5207\u6362",
@@ -3436,7 +3438,6 @@ var main = (config, profileName) => {
     "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
     "\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
     "\u{1F3A5} \u6D41\u5A92\u4F53",
-    ...streamProbeGroups.map((g) => g.name),
     "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7",
     "\u{1F916} \u667A\u80FD AI",
     "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C",
@@ -3444,30 +3445,15 @@ var main = (config, profileName) => {
     "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"
   ];
   {
-    const coreFixed = /* @__PURE__ */ new Set([
-      "DNS",
-      "\u{1F30D} \u603B\u51FA\u53E3",
-      "\u{1F44B} \u624B\u52A8\u5207\u6362",
-      "\u{1F517} \u94FE\u5F0F\u843D\u5730",
-      "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C",
-      "\u{1F680} \u94FE\u5F0F\u524D\u7F6E",
-      "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9",
-      "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
-      "\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
-      "\u{1F3A5} \u6D41\u5A92\u4F53",
-      "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7",
-      "\u{1F916} \u667A\u80FD AI",
-      "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C",
-      "\u{1F310} \u5176\u4ED6\u5730\u533A",
-      "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"
-    ]);
+    const coreFixed = new Set(coreFixedNames);
+    const regionNames = new Set(regions.flatMap((r) => [r.group, r.speed]));
     const seenProbe = /* @__PURE__ */ new Set();
     streamProbeGroups = streamProbeGroups.filter((g) => {
-      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || seenProbe.has(g.name)) return false;
+      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || regionNames.has(g.name) || seenProbe.has(g.name)) return false;
       seenProbe.add(g.name);
       return true;
     });
-    const seenRegion = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames]);
+    const seenRegion = /* @__PURE__ */ new Set([...builtinPolicies, ...coreFixedNames, ...streamProbeGroups.map((g) => g.name)]);
     regions = regions.filter((r) => {
       if (seenRegion.has(r.group) || seenRegion.has(r.speed) || r.group === r.speed) return false;
       seenRegion.add(r.group);
@@ -3475,6 +3461,7 @@ var main = (config, profileName) => {
       return true;
     });
   }
+  const fixedGroupNames = [...coreFixedNames, ...streamProbeGroups.map((g) => g.name)];
   const normalizeDomain = (d) => {
     if (typeof d !== "string") return null;
     const s = d.trim().toLowerCase().replace(/^(\+\.|\*\.)/, "").replace(/\.$/, "");
@@ -3554,7 +3541,11 @@ var main = (config, profileName) => {
   const validProxies = rawProxies.filter(
     (p) => p && typeof p.name === "string" && p.name.trim() && typeof p.type === "string" && p.type.trim() && !isInfoNode(p.name)
   );
-  const tagProtocol = (p) => p.type && !p.name.endsWith(`[${p.type}]`) ? `${p.name} [${p.type}]` : p.name;
+  const tagProtocol = (p) => {
+    if (!p.type) return p.name;
+    const base = p.name.replace(/\s+#\d+$/, "");
+    return base.endsWith(`[${p.type}]`) ? p.name : `${base} [${p.type}]${p.name.slice(base.length)}`;
+  };
   const relayNodes = [], normalNodes = [], existingTransit = [];
   const usedNames = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames, ...regions.flatMap((r) => [r.group, r.speed])]);
   const makeUnique = (n) => {
@@ -3781,8 +3772,7 @@ var main = (config, profileName) => {
       "ff00::/8"
     ]
   };
-  const dnsGoogle = dnsServers.overseas[0] + "#DNS";
-  const dnsCloudflare = (dnsServers.overseas[1] || dnsServers.overseas[0]) + "#DNS";
+  const overseasDns = [...new Set(dnsServers.overseas.slice(0, 2).map((x) => x + "#DNS"))];
   const cnDns = dnsServers.bootstrap;
   const cnDoh = dnsServers.cnDoh;
   config["dns"] = {
@@ -3817,7 +3807,7 @@ var main = (config, profileName) => {
     // follow-policy 保持 true：命中下方 policy 的域名优先按 policy 解析
     "direct-nameserver": cnDoh,
     "direct-nameserver-follow-policy": true,
-    nameserver: [dnsGoogle, dnsCloudflare],
+    nameserver: [...overseasDns],
     "nameserver-policy": {
       // 安全修复：私有/内网域名走系统解析，不再发给公网 DoH 泄露内网命名
       "geosite:private": ["system"],
@@ -3825,12 +3815,12 @@ var main = (config, profileName) => {
       ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
-      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]]))),
+      ...Object.fromEntries(customRouteGroups.flatMap((g) => g.domains.map((d) => ["+." + d, [...overseasDns]]))),
       // AI 域名固定走境外 DoH，防污染且与 AI 出口一致
-      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
-      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [dnsGoogle, dnsCloudflare]])),
-      "+.googleapis.com": [dnsGoogle, dnsCloudflare],
-      "+.gstatic.com": [dnsGoogle, dnsCloudflare]
+      ...Object.fromEntries(aiDomainList.map((d) => ["+." + d, [...overseasDns]])),
+      ...Object.fromEntries(streamDomainList.map((d) => ["+." + d, [...overseasDns]])),
+      "+.googleapis.com": [...overseasDns],
+      "+.gstatic.com": [...overseasDns]
       // "+.netflix.com": ["5.5.5.5#🌍 总出口"],
       // "+.nflxvideo.net": ["5.5.5.5#🌍 总出口"],
       // "+.nflximg.net": ["5.5.5.5#🌍 总出口"],
@@ -3902,6 +3892,7 @@ var main = (config, profileName) => {
           g["expected-status"] = "200-299";
           if (g.type === "url-test") g.tolerance = probe ? 100 : options.urlTestTolerance;
           if (probe || g.name === aiCascadeName) g["max-failed-times"] = 3;
+          delete g.proxies;
         }
       });
     }
