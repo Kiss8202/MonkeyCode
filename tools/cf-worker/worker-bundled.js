@@ -3166,7 +3166,7 @@ var main = (config, profileName) => {
     ] },
     // 注意：不要把 googleapis.com 整域加进分流组，各子域名归属不同
     // （youtubei 走 YouTube 组、generativelanguage 走 AI 组），保持子域名单独归组
-    { name: "\u{1F3AF} GoogLe \u5206\u6D41", domains: [
+    { name: "\u{1F3AF} Google \u5206\u6D41", domains: [
       "google.com",
       "gstatic.com",
       "googleusercontent.com"
