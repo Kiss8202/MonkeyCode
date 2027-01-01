@@ -258,6 +258,38 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("options写错回退默认值不崩", cfg2.proxies[0]["ip-version"] === "ipv4-prefer");
 }
 {
+  // 外部审计复核修复（2027-01-01）：顶部配置防呆与 provider-only 探测组
+  const variant = (mutate) => new Function(mutate(code) + "\nreturn main;")();
+  // regions kw 含非字符串不崩
+  const cfgKw = variant(c => c.replace('kw: ["香港"', 'kw: [123, null, "香港"'))({ proxies: [node("香港 01")] });
+  check("regions kw含非字符串不崩", !!group(cfgKw, "🇭🇰 香港节点"));
+  // 组名冲突：自定义组=地区组名、探测组=流媒体，均无重复组名
+  const dup = (cfg) => { const n = cfg["proxy-groups"].map(g => g.name); return n.filter((x, i) => n.indexOf(x) !== i); };
+  const cfgDup1 = variant(c => c.replace('{ name: "🎯 YouTube 分流"', '{ name: "🇭🇰 香港节点"'))({ proxies: [node("香港 01")] });
+  check("自定义组与地区组重名被丢弃", dup(cfgDup1).length === 0, JSON.stringify(dup(cfgDup1)));
+  const cfgDup2 = variant(c => c.replace('{ name: "🎥 Netflix自动"', '{ name: "🎥 流媒体"'))({ proxies: [node("香港 01")] });
+  check("探测组与固定组重名被丢弃", dup(cfgDup2).length === 0, JSON.stringify(dup(cfgDup2)));
+  // provider-only：AI/流媒体探测组挂 use 并恢复探测类型
+  const cfgP = main({ "proxy-providers": { p1: { type: "http", url: "https://example.com/sub" } } });
+  const nf = group(cfgP, "🎥 Netflix自动"), ai = group(cfgP, "🤖 AI 自动降级");
+  check("provider-only流媒体探测组带use", nf.type === "url-test" && JSON.stringify(nf.use) === '["p1"]', JSON.stringify(nf));
+  check("provider-only AI降级组带use", ai.type === "fallback" && JSON.stringify(ai.use) === '["p1"]', JSON.stringify(ai));
+  // external-controller 环回非法端口规范化
+  const cfgEc = main({ proxies: [node("美国 01")], "external-controller": "127.0.0.1:99999" });
+  check("controller非法端口被规范化", cfgEc["external-controller"] === "127.0.0.1:9090", cfgEc["external-controller"]);
+  // options 类型：数字字符串转数字、布尔字符串回退默认
+  const cfgOpt = variant(c => c.replace("tunMtu: 1500", 'tunMtu: "1500"').replace("ipv6: true,", 'ipv6: "false",'))({ proxies: [node("美国 01")] });
+  check("options数字字符串转数字", cfgOpt.tun.mtu === 1500);
+  check("options布尔字符串回退默认", cfgOpt.ipv6 === true);
+  // dnsServers 带 #DNS 不双后缀
+  const cfgDns = variant(c => c.replace('"https://8.8.8.8/dns-query"', '"https://8.8.8.8/dns-query#DNS"'))({ proxies: [node("美国 01")] });
+  check("DoH带#DNS不双后缀", cfgDns.dns.nameserver[0] === "https://8.8.8.8/dns-query#DNS", cfgDns.dns.nameserver[0]);
+  // aiScoreRules 带 g 标志被过滤，评分稳定
+  const cfgG = variant(c => c.replace("residential|星链|starlink/i", "residential|星链|starlink/gi"))(
+    { proxies: [node("台湾家宽"), node("美国家宽"), node("日本家宽")] });
+  check("评分正则g标志被过滤", group(cfgG, "🤖 AI 自动降级").proxies.length === 3);
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

@@ -222,22 +222,35 @@ const main = (config, profileName) => {
     for (const k of Object.keys(d)) if (options[k] === undefined) options[k] = d[k];
     if (!["ipv4-prefer", "ipv6-prefer", "ipv4", "ipv6", "dual"].includes(options.ipVersion)) options.ipVersion = d.ipVersion;
     if (!["mips", "mixed", "system", "gvisor"].includes(options.tunStack)) options.tunStack = d.tunStack;
-    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"])
-      if (!(+options[k] > 0)) options[k] = d[k];
+    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"]) {
+      const n = Number(options[k]);
+      options[k] = Number.isFinite(n) && n > 0 ? n : d[k];
+    }
+    for (const k of ["ipv6", "tcpConcurrent", "healthLazy"])
+      if (typeof options[k] !== "boolean") options[k] = d[k];
+    for (const k of ["generalTestUrl", "aiTestUrl"])
+      if (typeof options[k] !== "string" || !/^https?:\/\//.test(options[k])) options[k] = d[k];
     const strList = (v, fb) => (Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim()))
       ? v.filter((x) => typeof x === "string" && x.trim()) : fb;
     dnsServers = (dnsServers && typeof dnsServers === "object") ? dnsServers : {};
-    dnsServers.overseas = strList(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
-    dnsServers.cnDoh = strList(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
+    const cleanDoH = (list, fb) => {
+      const cleaned = strList(list, fb).map((x) => x.trim().replace(/#.*$/, ""))
+        .filter((x) => /^https?:\/\/[^\s]+$/.test(x));
+      return cleaned.length ? cleaned : fb;
+    };
+    dnsServers.overseas = cleanDoH(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
+    dnsServers.cnDoh = cleanDoH(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
     dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
-    regions = (Array.isArray(regions) ? regions : []).filter((r) =>
-      r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() &&
-      Array.isArray(r.kw) && r.kw.some((k) => typeof k === "string" && k.trim()));
+    regions = (Array.isArray(regions) ? regions : [])
+      .map((r) => r && ({ ...r, kw: Array.isArray(r.kw) ? r.kw.filter((k) => typeof k === "string" && k.trim()) : [] }))
+      .filter((r) => r && typeof r.group === "string" && r.group.trim() &&
+        typeof r.speed === "string" && r.speed.trim() && r.kw.length);
     streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) =>
       g && typeof g.name === "string" && g.name.trim() && !/[,\r\n]/.test(g.name) &&
       typeof g.url === "string" && /^https?:\/\//.test(g.url));
     aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) =>
-      Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp);
+      Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp &&
+      !r[1].global && !r[1].sticky);
     aiHardExcludeKw = strList(aiHardExcludeKw, []);
     aiSoftExcludeKw = strList(aiSoftExcludeKw, []);
     aiPriorityRegions = strList(aiPriorityRegions, []);
@@ -271,6 +284,26 @@ const main = (config, profileName) => {
     "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"
   ];
 
+  // 组名冲突过滤：地区组/探测组与固定组或彼此重名时丢弃后者，避免重复 proxy-groups
+  {
+    const coreFixed = new Set(["DNS", "🌍 总出口", "👋 手动切换", "🔗 链式落地", "🔀 链式中转", "🚀 链式前置",
+      "♻️ 自动选择", "🔯 故障转移", "🎬 视频广告", "🎥 流媒体",
+      "🤖 AI 自动降级", "🤖 智能 AI", "🐟 漏网之鱼", "🌐 其他地区", "⚡️ 🌐 其他 - 自动测速"]);
+    const seenProbe = new Set();
+    streamProbeGroups = streamProbeGroups.filter((g) => {
+      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || seenProbe.has(g.name)) return false;
+      seenProbe.add(g.name);
+      return true;
+    });
+    const seenRegion = new Set([...builtinPolicies, ...fixedGroupNames]);
+    regions = regions.filter((r) => {
+      if (seenRegion.has(r.group) || seenRegion.has(r.speed) || r.group === r.speed) return false;
+      seenRegion.add(r.group);
+      seenRegion.add(r.speed);
+      return true;
+    });
+  }
+
   // ================= 1.1 自定义区输入校验 =================
   // 修复：手写域名带空格/大写/+./*. 前缀或写错格式时，原样拼进规则会让内核整份配置加载失败；
   // 这里统一规范化（去空格、转小写、去前缀）并丢弃非法条目、去重。
@@ -294,7 +327,8 @@ const main = (config, profileName) => {
   stunDomainList = sanitizeDomains(stunDomainList, new Set());
   {
     const seenDomains = new Set([...customDirectList, ...aiDomainList]);
-    const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames]);
+    const seenGroupNames = new Set([...builtinPolicies, ...fixedGroupNames,
+      ...regions.flatMap((r) => [r.group, r.speed])]);
     customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : [])
       .filter((g) => {
         if (!g || typeof g.name !== "string") return false;
@@ -554,13 +588,14 @@ const main = (config, profileName) => {
     const ec = typeof config["external-controller"] === "string" ? config["external-controller"].trim() : "";
     const m = ec.match(/^(?:\[([^\]]+)\]|([^:]*))(?::(\d{1,5}))?$/);
     const host = m ? (m[1] || m[2] || "") : "";
-    const port = m && m[3] && +m[3] >= 1 && +m[3] <= 65535 ? m[3] : "9090";
-    if (!["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase())) {
-      config["external-controller"] = "127.0.0.1:" + port;
-    }
-    // 订阅自带的 TLS 控制器同理：非环回直接移除，避免绕过上面的锁定
+    const portOk = !!(m && m[3] && +m[3] >= 1 && +m[3] <= 65535);
+    const port = portOk ? m[3] : "9090";
+    const hostOk = ["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase());
+    if (!hostOk || !portOk) config["external-controller"] = "127.0.0.1:" + port;
+    // 订阅自带的 TLS 控制器同理：非环回或端口非法直接移除，避免绕过上面的锁定
     const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";
-    if (ect && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(ect)) {
+    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/);
+    if (ect && !(ectm && ectm[2] && +ectm[2] >= 1 && +ectm[2] <= 65535)) {
       delete config["external-controller-tls"];
     }
   }
@@ -708,16 +743,20 @@ const main = (config, profileName) => {
       ? Object.keys(config["proxy-providers"]) : [];
     if (providerNames.length && !validProxies.length) {
       config["proxy-groups"].forEach((g) => {
-        if (["♻️ 自动选择", "🔯 故障转移", "👋 手动切换", "🌍 总出口", "DNS"].includes(g.name)) {
+        const probe = streamProbeGroups.find((p) => p.name === g.name);
+        if (["♻️ 自动选择", "🔯 故障转移", "👋 手动切换", "🌍 总出口", "DNS"].includes(g.name)
+            || probe || g.name === aiCascadeName) {
           g.use = providerNames;
         }
-        // 自动/故障组恢复为测速类型（成员来自 provider，不再是纯 DIRECT）
-        if (g.name === "♻️ 自动选择" || g.name === "🔯 故障转移") {
-          g.type = g.name === "♻️ 自动选择" ? "url-test" : "fallback";
-          g.url = generalTestUrl;
+        // 测速/降级组恢复为探测类型（成员来自 provider，不再是纯 DIRECT）
+        if (g.name === "♻️ 自动选择" || g.name === "🔯 故障转移" || probe || g.name === aiCascadeName) {
+          g.type = (g.name === "🔯 故障转移" || g.name === aiCascadeName) ? "fallback" : "url-test";
+          g.url = probe ? probe.url : g.name === aiCascadeName ? aiTestUrl : generalTestUrl;
           g.interval = options.healthInterval;
+          g.lazy = options.healthLazy;
           g["expected-status"] = "200-299";
-          if (g.type === "url-test") g.tolerance = options.urlTestTolerance;
+          if (g.type === "url-test") g.tolerance = probe ? 100 : options.urlTestTolerance;
+          if (probe || g.name === aiCascadeName) g["max-failed-times"] = 3;
         }
       });
     }

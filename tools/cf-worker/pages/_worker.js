@@ -3380,16 +3380,26 @@ var main = (config, profileName) => {
     for (const k of Object.keys(d)) if (options[k] === void 0) options[k] = d[k];
     if (!["ipv4-prefer", "ipv6-prefer", "ipv4", "ipv6", "dual"].includes(options.ipVersion)) options.ipVersion = d.ipVersion;
     if (!["mips", "mixed", "system", "gvisor"].includes(options.tunStack)) options.tunStack = d.tunStack;
-    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"])
-      if (!(+options[k] > 0)) options[k] = d[k];
+    for (const k of ["tunMtu", "healthInterval", "urlTestTolerance", "geoUpdateInterval", "ruleSetInterval"]) {
+      const n = Number(options[k]);
+      options[k] = Number.isFinite(n) && n > 0 ? n : d[k];
+    }
+    for (const k of ["ipv6", "tcpConcurrent", "healthLazy"])
+      if (typeof options[k] !== "boolean") options[k] = d[k];
+    for (const k of ["generalTestUrl", "aiTestUrl"])
+      if (typeof options[k] !== "string" || !/^https?:\/\//.test(options[k])) options[k] = d[k];
     const strList = (v, fb) => Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim()) ? v.filter((x) => typeof x === "string" && x.trim()) : fb;
     dnsServers = dnsServers && typeof dnsServers === "object" ? dnsServers : {};
-    dnsServers.overseas = strList(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
-    dnsServers.cnDoh = strList(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
+    const cleanDoH = (list, fb) => {
+      const cleaned = strList(list, fb).map((x) => x.trim().replace(/#.*$/, "")).filter((x) => /^https?:\/\/[^\s]+$/.test(x));
+      return cleaned.length ? cleaned : fb;
+    };
+    dnsServers.overseas = cleanDoH(dnsServers.overseas, ["https://8.8.8.8/dns-query", "https://1.1.1.1/dns-query"]);
+    dnsServers.cnDoh = cleanDoH(dnsServers.cnDoh, ["https://dns.alidns.com/dns-query"]);
     dnsServers.bootstrap = strList(dnsServers.bootstrap, ["223.5.5.5"]);
-    regions = (Array.isArray(regions) ? regions : []).filter((r) => r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() && Array.isArray(r.kw) && r.kw.some((k) => typeof k === "string" && k.trim()));
+    regions = (Array.isArray(regions) ? regions : []).map((r) => r && { ...r, kw: Array.isArray(r.kw) ? r.kw.filter((k) => typeof k === "string" && k.trim()) : [] }).filter((r) => r && typeof r.group === "string" && r.group.trim() && typeof r.speed === "string" && r.speed.trim() && r.kw.length);
     streamProbeGroups = (Array.isArray(streamProbeGroups) ? streamProbeGroups : []).filter((g) => g && typeof g.name === "string" && g.name.trim() && !/[,\r\n]/.test(g.name) && typeof g.url === "string" && /^https?:\/\//.test(g.url));
-    aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) => Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp);
+    aiScoreRules = (Array.isArray(aiScoreRules) ? aiScoreRules : []).filter((r) => Array.isArray(r) && typeof r[0] === "number" && r[1] instanceof RegExp && !r[1].global && !r[1].sticky);
     aiHardExcludeKw = strList(aiHardExcludeKw, []);
     aiSoftExcludeKw = strList(aiSoftExcludeKw, []);
     aiPriorityRegions = strList(aiPriorityRegions, []);
@@ -3433,6 +3443,38 @@ var main = (config, profileName) => {
     "\u{1F310} \u5176\u4ED6\u5730\u533A",
     "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"
   ];
+  {
+    const coreFixed = /* @__PURE__ */ new Set([
+      "DNS",
+      "\u{1F30D} \u603B\u51FA\u53E3",
+      "\u{1F44B} \u624B\u52A8\u5207\u6362",
+      "\u{1F517} \u94FE\u5F0F\u843D\u5730",
+      "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C",
+      "\u{1F680} \u94FE\u5F0F\u524D\u7F6E",
+      "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9",
+      "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
+      "\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
+      "\u{1F3A5} \u6D41\u5A92\u4F53",
+      "\u{1F916} AI \u81EA\u52A8\u964D\u7EA7",
+      "\u{1F916} \u667A\u80FD AI",
+      "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C",
+      "\u{1F310} \u5176\u4ED6\u5730\u533A",
+      "\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F"
+    ]);
+    const seenProbe = /* @__PURE__ */ new Set();
+    streamProbeGroups = streamProbeGroups.filter((g) => {
+      if (builtinPolicies.includes(g.name) || coreFixed.has(g.name) || seenProbe.has(g.name)) return false;
+      seenProbe.add(g.name);
+      return true;
+    });
+    const seenRegion = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames]);
+    regions = regions.filter((r) => {
+      if (seenRegion.has(r.group) || seenRegion.has(r.speed) || r.group === r.speed) return false;
+      seenRegion.add(r.group);
+      seenRegion.add(r.speed);
+      return true;
+    });
+  }
   const normalizeDomain = (d) => {
     if (typeof d !== "string") return null;
     const s = d.trim().toLowerCase().replace(/^(\+\.|\*\.)/, "").replace(/\.$/, "");
@@ -3450,7 +3492,11 @@ var main = (config, profileName) => {
   stunDomainList = sanitizeDomains(stunDomainList, /* @__PURE__ */ new Set());
   {
     const seenDomains = /* @__PURE__ */ new Set([...customDirectList, ...aiDomainList]);
-    const seenGroupNames = /* @__PURE__ */ new Set([...builtinPolicies, ...fixedGroupNames]);
+    const seenGroupNames = /* @__PURE__ */ new Set([
+      ...builtinPolicies,
+      ...fixedGroupNames,
+      ...regions.flatMap((r) => [r.group, r.speed])
+    ]);
     customRouteGroups = (Array.isArray(customRouteGroups) ? customRouteGroups : []).filter((g) => {
       if (!g || typeof g.name !== "string") return false;
       const name = g.name.trim();
@@ -3671,12 +3717,13 @@ var main = (config, profileName) => {
     const ec = typeof config["external-controller"] === "string" ? config["external-controller"].trim() : "";
     const m = ec.match(/^(?:\[([^\]]+)\]|([^:]*))(?::(\d{1,5}))?$/);
     const host = m ? m[1] || m[2] || "" : "";
-    const port = m && m[3] && +m[3] >= 1 && +m[3] <= 65535 ? m[3] : "9090";
-    if (!["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase())) {
-      config["external-controller"] = "127.0.0.1:" + port;
-    }
+    const portOk = !!(m && m[3] && +m[3] >= 1 && +m[3] <= 65535);
+    const port = portOk ? m[3] : "9090";
+    const hostOk = ["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase());
+    if (!hostOk || !portOk) config["external-controller"] = "127.0.0.1:" + port;
     const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";
-    if (ect && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?$/.test(ect)) {
+    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/);
+    if (ect && !(ectm && ectm[2] && +ectm[2] >= 1 && +ectm[2] <= 65535)) {
       delete config["external-controller-tls"];
     }
   }
@@ -3843,15 +3890,18 @@ var main = (config, profileName) => {
     const providerNames = config["proxy-providers"] && typeof config["proxy-providers"] === "object" ? Object.keys(config["proxy-providers"]) : [];
     if (providerNames.length && !validProxies.length) {
       config["proxy-groups"].forEach((g) => {
-        if (["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F30D} \u603B\u51FA\u53E3", "DNS"].includes(g.name)) {
+        const probe = streamProbeGroups.find((p) => p.name === g.name);
+        if (["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F30D} \u603B\u51FA\u53E3", "DNS"].includes(g.name) || probe || g.name === aiCascadeName) {
           g.use = providerNames;
         }
-        if (g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" || g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB") {
-          g.type = g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" ? "url-test" : "fallback";
-          g.url = generalTestUrl;
+        if (g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" || g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB" || probe || g.name === aiCascadeName) {
+          g.type = g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB" || g.name === aiCascadeName ? "fallback" : "url-test";
+          g.url = probe ? probe.url : g.name === aiCascadeName ? aiTestUrl : generalTestUrl;
           g.interval = options.healthInterval;
+          g.lazy = options.healthLazy;
           g["expected-status"] = "200-299";
-          if (g.type === "url-test") g.tolerance = options.urlTestTolerance;
+          if (g.type === "url-test") g.tolerance = probe ? 100 : options.urlTestTolerance;
+          if (probe || g.name === aiCascadeName) g["max-failed-times"] = 3;
         }
       });
     }
