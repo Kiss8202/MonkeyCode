@@ -688,7 +688,7 @@ const main = (config, profileName) => {
     "fake-ip-filter-mode": "blacklist",
     "fake-ip-filter": [
       "geosite:private", "geosite:category-ntp", "*.lan", "*.local", "localhost",
-      "*.arpa", "*.cn", "geosite:geolocation-cn", ...fakeIpWhitelist.map((d) => "+." + d),
+      "*.arpa", "*.cn", "geosite:geolocation-cn", "geosite:cn", ...fakeIpWhitelist.map((d) => "+." + d),
       ...customDirectList.map((d) => "+." + d)
     ],
     "use-hosts": true, "use-system-hosts": true, "respect-rules": true,
@@ -704,6 +704,7 @@ const main = (config, profileName) => {
       // 安全修复：私有/内网域名走系统解析，不再发给公网 DoH 泄露内网命名
       "geosite:private": ["system"],
       "geosite:geolocation-cn": cnDoh,
+      "geosite:cn": cnDoh,
       ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
@@ -855,6 +856,7 @@ const main = (config, profileName) => {
     // 去掉 no-resolve 会让未知域名经境外 DoH 解析，国内 CDN 仍可能判不出且增加延迟，
     // 故保留 no-resolve，漏判域名往 customDirectList 补
     "GEOSITE,geolocation-cn,DIRECT",
+    "GEOSITE,cn,DIRECT", // 与 geolocation-cn 非严格包含关系，双留防边缘漏判
     "DOMAIN-SUFFIX,cn,DIRECT",
     "RULE-SET,CN_IP,DIRECT,no-resolve",
     // AI 域名列表（顶部 aiDomainList 手动维护）+ AI 规则集兜底
