@@ -321,6 +321,22 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("fonts.googleapis.com不走流媒体", !cfgKeep.rules.some(r => r.includes("fonts.googleapis.com")));
 }
 {
+  // 外部审计第四轮复核修复（2027-01-01）
+  const cfgP = main({ "proxy-providers": { p1: { type: "http", url: "https://example.com/sub" } } });
+  check("provider-only手动切换无DIRECT噪音", !group(cfgP, "👋 手动切换").proxies &&
+    JSON.stringify(group(cfgP, "👋 手动切换").use) === '["p1"]');
+  check("provider-only流媒体/AI/漏网/自定义组挂use",
+    ["🎥 流媒体", "🤖 智能 AI", "🐟 漏网之鱼", "🎯 Google 分流"]
+      .every(n => JSON.stringify(group(cfgP, n).use) === '["p1"]'));
+  check("provider-only AI组保留DIRECT兜底", group(cfgP, "🤖 智能 AI").proxies.includes("DIRECT"));
+  const cfgD = main({ proxies: [node(" 节点A "), node("落地B", "vless", { "dialer-proxy": "节点A" })] });
+  check("空格节点名dialer重映射命中",
+    cfgD.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "节点A [vless]",
+    JSON.stringify(cfgD.proxies.map(p => [p.name, p["dialer-proxy"]])));
+  const cfgT = main({ proxies: [node("美国 01")], "external-controller-tls": "LOCALHOST:9443" });
+  check("TLS控制器LOCALHOST不误删", cfgT["external-controller-tls"] === "LOCALHOST:9443");
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

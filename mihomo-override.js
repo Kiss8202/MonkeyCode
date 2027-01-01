@@ -340,13 +340,12 @@ const main = (config, profileName) => {
         const name = g.name.trim();
         if (!name || /[,\r\n]/.test(name) || seenGroupNames.has(name)) return false;
         seenGroupNames.add(name);
-        g.name = name;
         return true;
       })
       .map((g) => {
         const domains = sanitizeDomains(g.domains, seenDomains);
         domains.forEach((d) => seenDomains.add(d));
-        return { name: g.name, domains };
+        return { name: g.name.trim(), domains };
       });
   }
   fixedGroupNames.push(...customRouteGroups.map((g) => g.name));
@@ -416,12 +415,12 @@ const main = (config, profileName) => {
   const renameMap = new Map(); // 旧名 -> 新名，用于修正订阅原有的 dialer-proxy 引用
   // 修复：多个节点同旧名时引用本身有歧义，不登记映射，dialer 回退统一前置组
   const oldNameCount = new Map();
-  validProxies.forEach((p) => oldNameCount.set(p.name, (oldNameCount.get(p.name) || 0) + 1));
+  validProxies.forEach((p) => { const n = p.name.trim(); oldNameCount.set(n, (oldNameCount.get(n) || 0) + 1); });
   validProxies.forEach((p) => {
     p["ip-version"] = options.ipVersion; // 节点连接 IP 版本，顶部 options 可调
     if (p["udp"] === undefined) p["udp"] = true;
-    const oldName = p.name;
-    p.name = p.name.trim();
+    const oldName = p.name.trim();
+    p.name = oldName;
     // 脚本重复执行时，已生成的中转克隆原样保留，不当落地节点重命名、也不再克隆
     if (p.name.startsWith("🔀 中转 - ") && p["dialer-proxy"]) {
       p.name = makeUnique(p.name);
@@ -457,9 +456,10 @@ const main = (config, profileName) => {
   const relaySet = new Set(relayNodes);
   validProxies.forEach((p) => {
     if (p._originalDialer !== undefined) {
-      const mapped = renameMap.get(p._originalDialer);
+      const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;
+      const mapped = renameMap.get(origDialer);
       // 修复：订阅显式写 dialer-proxy: DIRECT 时保留原语义，不改成统一前置
-      p["dialer-proxy"] = p._originalDialer === "DIRECT" ? "DIRECT"
+      p["dialer-proxy"] = origDialer === "DIRECT" ? "DIRECT"
         : (mapped && mapped !== p.name && !relaySet.has(mapped)) ? mapped : "🔀 链式中转";
       delete p._originalDialer;
     }
@@ -602,7 +602,7 @@ const main = (config, profileName) => {
     if (!hostOk || !portOk) config["external-controller"] = "127.0.0.1:" + port;
     // 订阅自带的 TLS 控制器同理：非环回或端口非法直接移除，避免绕过上面的锁定
     const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";
-    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/);
+    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i);
     if (ect && !(ectm && ectm[2] && +ectm[2] >= 1 && +ectm[2] <= 65535)) {
       delete config["external-controller-tls"];
     }
@@ -751,9 +751,17 @@ const main = (config, profileName) => {
     if (providerNames.length && !validProxies.length) {
       config["proxy-groups"].forEach((g) => {
         const probe = streamProbeGroups.find((p) => p.name === g.name);
-        if (["♻️ 自动选择", "🔯 故障转移", "👋 手动切换", "🌍 总出口", "DNS"].includes(g.name)
-            || probe || g.name === aiCascadeName) {
+        if (["♻️ 自动选择", "🔯 故障转移", "👋 手动切换", "🌍 总出口", "DNS",
+             "🎥 流媒体", "🤖 智能 AI", "🐟 漏网之鱼"].includes(g.name)
+            || probe || g.name === aiCascadeName
+            || customRouteGroups.some((c) => c.name === g.name)) {
           g.use = providerNames;
+          // 手动切换里的 DIRECT 是 allNormal 退化出的占位噪音，清掉；
+          // 流媒体/AI 组的 DIRECT 是有意保留的兜底选项，不动
+          if (g.name === "👋 手动切换" && Array.isArray(g.proxies)) {
+            g.proxies = g.proxies.filter((x) => x !== "DIRECT");
+            if (!g.proxies.length) delete g.proxies;
+          }
         }
         // 测速/降级组恢复为探测类型（成员来自 provider，不再是纯 DIRECT）
         if (g.name === "♻️ 自动选择" || g.name === "🔯 故障转移" || probe || g.name === aiCascadeName) {

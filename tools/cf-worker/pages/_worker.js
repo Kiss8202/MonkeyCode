@@ -3491,12 +3491,11 @@ var main = (config, profileName) => {
       const name = g.name.trim();
       if (!name || /[,\r\n]/.test(name) || seenGroupNames.has(name)) return false;
       seenGroupNames.add(name);
-      g.name = name;
       return true;
     }).map((g) => {
       const domains = sanitizeDomains(g.domains, seenDomains);
       domains.forEach((d) => seenDomains.add(d));
-      return { name: g.name, domains };
+      return { name: g.name.trim(), domains };
     });
   }
   fixedGroupNames.push(...customRouteGroups.map((g) => g.name));
@@ -3564,12 +3563,15 @@ var main = (config, profileName) => {
   const relayMarker = /链式代理|链式落地/;
   const renameMap = /* @__PURE__ */ new Map();
   const oldNameCount = /* @__PURE__ */ new Map();
-  validProxies.forEach((p) => oldNameCount.set(p.name, (oldNameCount.get(p.name) || 0) + 1));
+  validProxies.forEach((p) => {
+    const n = p.name.trim();
+    oldNameCount.set(n, (oldNameCount.get(n) || 0) + 1);
+  });
   validProxies.forEach((p) => {
     p["ip-version"] = options.ipVersion;
     if (p["udp"] === void 0) p["udp"] = true;
-    const oldName = p.name;
-    p.name = p.name.trim();
+    const oldName = p.name.trim();
+    p.name = oldName;
     if (p.name.startsWith("\u{1F500} \u4E2D\u8F6C - ") && p["dialer-proxy"]) {
       p.name = makeUnique(p.name);
       existingTransit.push(p.name);
@@ -3599,8 +3601,9 @@ var main = (config, profileName) => {
   const relaySet = new Set(relayNodes);
   validProxies.forEach((p) => {
     if (p._originalDialer !== void 0) {
-      const mapped = renameMap.get(p._originalDialer);
-      p["dialer-proxy"] = p._originalDialer === "DIRECT" ? "DIRECT" : mapped && mapped !== p.name && !relaySet.has(mapped) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
+      const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;
+      const mapped = renameMap.get(origDialer);
+      p["dialer-proxy"] = origDialer === "DIRECT" ? "DIRECT" : mapped && mapped !== p.name && !relaySet.has(mapped) ? mapped : "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C";
       delete p._originalDialer;
     }
   });
@@ -3715,7 +3718,7 @@ var main = (config, profileName) => {
     const hostOk = ["127.0.0.1", "localhost", "::1"].includes(host.toLowerCase());
     if (!hostOk || !portOk) config["external-controller"] = "127.0.0.1:" + port;
     const ect = typeof config["external-controller-tls"] === "string" ? config["external-controller-tls"].trim() : "";
-    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/);
+    const ectm = ect.match(/^(127\.0\.0\.1|localhost|\[::1\])(?::(\d{1,5}))?$/i);
     if (ect && !(ectm && ectm[2] && +ectm[2] >= 1 && +ectm[2] <= 65535)) {
       delete config["external-controller-tls"];
     }
@@ -3883,8 +3886,21 @@ var main = (config, profileName) => {
     if (providerNames.length && !validProxies.length) {
       config["proxy-groups"].forEach((g) => {
         const probe = streamProbeGroups.find((p) => p.name === g.name);
-        if (["\u267B\uFE0F \u81EA\u52A8\u9009\u62E9", "\u{1F52F} \u6545\u969C\u8F6C\u79FB", "\u{1F44B} \u624B\u52A8\u5207\u6362", "\u{1F30D} \u603B\u51FA\u53E3", "DNS"].includes(g.name) || probe || g.name === aiCascadeName) {
+        if ([
+          "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9",
+          "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
+          "\u{1F44B} \u624B\u52A8\u5207\u6362",
+          "\u{1F30D} \u603B\u51FA\u53E3",
+          "DNS",
+          "\u{1F3A5} \u6D41\u5A92\u4F53",
+          "\u{1F916} \u667A\u80FD AI",
+          "\u{1F41F} \u6F0F\u7F51\u4E4B\u9C7C"
+        ].includes(g.name) || probe || g.name === aiCascadeName || customRouteGroups.some((c) => c.name === g.name)) {
           g.use = providerNames;
+          if (g.name === "\u{1F44B} \u624B\u52A8\u5207\u6362" && Array.isArray(g.proxies)) {
+            g.proxies = g.proxies.filter((x) => x !== "DIRECT");
+            if (!g.proxies.length) delete g.proxies;
+          }
         }
         if (g.name === "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9" || g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB" || probe || g.name === aiCascadeName) {
           g.type = g.name === "\u{1F52F} \u6545\u969C\u8F6C\u79FB" || g.name === aiCascadeName ? "fallback" : "url-test";
