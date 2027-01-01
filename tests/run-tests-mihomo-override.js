@@ -354,6 +354,13 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("dialer指向地区组保留", cfgS.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "🇺🇸 美国节点");
 }
 {
+  const cfg = main({ proxies: [node("美国 01")] });
+  check("国内直连用geolocation-cn", cfg.rules.includes("GEOSITE,geolocation-cn,DIRECT") &&
+    !!cfg.dns["nameserver-policy"]["geosite:geolocation-cn"]);
+  check("国内CDN长尾直连", cfg.rules.includes("DOMAIN-SUFFIX,baidupcs.com,DIRECT") &&
+    cfg.rules.includes("DOMAIN-SUFFIX,szbdyd.com,DIRECT"));
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

@@ -3144,7 +3144,17 @@ var main = (config, profileName) => {
     "sinaimg.cn",
     // 百度
     "baidu.com",
-    "bdstatic.com"
+    "bdstatic.com",
+    "baidupcs.com",
+    // 国内 CDN / 长尾服务（geosite 收录不全，漏判会走代理）
+    "szbdyd.com",
+    "zjcdn.com",
+    "cdntips.net",
+    "123pan.com",
+    "vzuu.com",
+    "pddpic.com",
+    "dbankcdn.com",
+    "hdslb.com"
   ];
   let adWhitelist = [
     // "example-ads.com",
@@ -3810,7 +3820,7 @@ var main = (config, profileName) => {
       "localhost",
       "*.arpa",
       "*.cn",
-      "geosite:cn",
+      "geosite:geolocation-cn",
       ...fakeIpWhitelist.map((d) => "+." + d),
       ...customDirectList.map((d) => "+." + d)
     ],
@@ -3828,7 +3838,7 @@ var main = (config, profileName) => {
     "nameserver-policy": {
       // 安全修复：私有/内网域名走系统解析，不再发给公网 DoH 泄露内网命名
       "geosite:private": ["system"],
-      "geosite:cn": cnDoh,
+      "geosite:geolocation-cn": cnDoh,
       ...Object.fromEntries(customDirectList.map((d) => ["+." + d, cnDoh])),
       // 自定义分流域名固定走境外 DoH（经代理、加密）——
       // 即使把某个自定义分流组切到 DIRECT，解析也不会落到国内 DNS（防泄露/防污染）
@@ -3980,10 +3990,12 @@ var main = (config, profileName) => {
     ...adWhitelist.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
     "RULE-SET,ADS,\u{1F3AC} \u89C6\u9891\u5E7F\u544A",
     ...customDirectList.map((d) => "DOMAIN-SUFFIX," + d + ",DIRECT"),
-    // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡
-    // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效，
-    // geosite 未收录的国内长尾域名会走"漏网之鱼"，需要时往 customDirectList 补域名
-    "GEOSITE,cn,DIRECT",
+    // 国内直连规则提前，避免国内音视频域名被 STREAM 截胡。
+    // 用 geolocation-cn（比 cn 收录更全，含国内服务/CDN 长尾）减少漏判走代理。
+    // 取舍说明：fake-ip 下末尾 GEOIP,CN,no-resolve 对域名连接基本不生效；
+    // 去掉 no-resolve 会让未知域名经境外 DoH 解析，国内 CDN 仍可能判不出且增加延迟，
+    // 故保留 no-resolve，漏判域名往 customDirectList 补
+    "GEOSITE,geolocation-cn,DIRECT",
     "DOMAIN-SUFFIX,cn,DIRECT",
     "RULE-SET,CN_IP,DIRECT,no-resolve",
     // AI 域名列表（顶部 aiDomainList 手动维护）+ AI 规则集兜底
