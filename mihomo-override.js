@@ -261,7 +261,9 @@ const main = (config, profileName) => {
     infoNodeKeywords = (infoNodeKeywords && typeof infoNodeKeywords === "object") ? infoNodeKeywords : {};
     infoNodeKeywords.substring = strList(infoNodeKeywords.substring, []);
     infoNodeKeywords.ambiguous = strList(infoNodeKeywords.ambiguous, []);
-    // 规则区引用的规则集缺失时自动补回，避免删了提供者却留着 RULE-SET 引用让内核报错
+    // 规则区引用的规则集缺失时自动补回，避免删了提供者却留着 RULE-SET 引用让内核报错。
+    // 注意：此列表与顶部 ruleProviders 默认值同步维护；独立硬编码是为了保证
+    // 用户删掉顶部必需规则集时仍能补回，不要为了去重合并两处
     const requiredProviders = [
       { name: "ADS", type: "geosite", file: "category-ads-all" },
       { name: "AI", type: "geosite", file: "category-ai-!cn" },
@@ -455,13 +457,19 @@ const main = (config, profileName) => {
   // 第二遍：把原有 dialer-proxy 指向重映射到改名后的节点
   // 目标缺失 / 指向自身 / 指向另一个链式节点（可能成环）时，回退到统一前置组
   const relaySet = new Set(relayNodes);
-  // dialer-proxy 指向策略组是合法的级联配置，保留原样；只认实际会生成的组：
-  // 固定组/自定义组 + 有匹配节点的地区组。链式落地组本身排除（指向它必然成环）
+  // dialer-proxy 指向策略组是合法的级联配置，保留原样；但只认成员不含落地节点的组，
+  // 否则落地 -> 总出口 -> 链式落地 -> 落地 成环，内核报 proxy loop。
+  // 安全集合：自动选择/故障转移/链式前置/链式中转（成员均为普通节点或中转克隆）
+  // + 有匹配节点的地区组 + 其他地区组
   const activeRegionNames = regions
     .filter((r) => normalNodes.some((n) => matchKeywords(n, r.kw)))
     .flatMap((r) => [r.group, r.speed]);
-  const validGroupSet = new Set([...fixedGroupNames, ...activeRegionNames]);
-  validGroupSet.delete("🔗 链式落地");
+  const validGroupSet = new Set(["♻️ 自动选择", "🔯 故障转移", "🚀 链式前置", "🔀 链式中转",
+    ...activeRegionNames]);
+  if (normalNodes.some((n) => !matchKeywords(n, regions.flatMap((r) => r.kw)))) {
+    validGroupSet.add("🌐 其他地区");
+    validGroupSet.add("⚡️ 🌐 其他 - 自动测速");
+  }
   validProxies.forEach((p) => {
     if (p._originalDialer !== undefined) {
       const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;

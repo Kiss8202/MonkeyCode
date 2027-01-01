@@ -347,6 +347,13 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
   check("冻结节点对象不抛错且改名生效", cfgF.proxies[0].name === "美国 01 [vless]" && frozen.name === "美国 01");
 }
 {
+  // 外部审计第六轮：dialer 指向含落地组防环
+  const cfgL = main({ proxies: [node("美国 01"), node("落地B", "vless", { "dialer-proxy": "🌍 总出口" })] });
+  check("dialer指向总出口防环回退中转", cfgL.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "🔀 链式中转");
+  const cfgS = main({ proxies: [node("美国 01"), node("落地B", "vless", { "dialer-proxy": "🇺🇸 美国节点" })] });
+  check("dialer指向地区组保留", cfgS.proxies.find(p => p.name.includes("落地B"))["dialer-proxy"] === "🇺🇸 美国节点");
+}
+{
   // 性能冒烟: 3000 节点
   const many = Array.from({ length: 3000 }, (_, i) => node(`美国 US ${i} 家宽`));
   const t0 = Date.now();

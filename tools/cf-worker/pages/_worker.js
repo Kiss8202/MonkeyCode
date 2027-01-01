@@ -3600,8 +3600,17 @@ var main = (config, profileName) => {
   });
   const relaySet = new Set(relayNodes);
   const activeRegionNames = regions.filter((r) => normalNodes.some((n) => matchKeywords(n, r.kw))).flatMap((r) => [r.group, r.speed]);
-  const validGroupSet = /* @__PURE__ */ new Set([...fixedGroupNames, ...activeRegionNames]);
-  validGroupSet.delete("\u{1F517} \u94FE\u5F0F\u843D\u5730");
+  const validGroupSet = /* @__PURE__ */ new Set([
+    "\u267B\uFE0F \u81EA\u52A8\u9009\u62E9",
+    "\u{1F52F} \u6545\u969C\u8F6C\u79FB",
+    "\u{1F680} \u94FE\u5F0F\u524D\u7F6E",
+    "\u{1F500} \u94FE\u5F0F\u4E2D\u8F6C",
+    ...activeRegionNames
+  ]);
+  if (normalNodes.some((n) => !matchKeywords(n, regions.flatMap((r) => r.kw)))) {
+    validGroupSet.add("\u{1F310} \u5176\u4ED6\u5730\u533A");
+    validGroupSet.add("\u26A1\uFE0F \u{1F310} \u5176\u4ED6 - \u81EA\u52A8\u6D4B\u901F");
+  }
   validProxies.forEach((p) => {
     if (p._originalDialer !== void 0) {
       const origDialer = typeof p._originalDialer === "string" ? p._originalDialer.trim() : p._originalDialer;
