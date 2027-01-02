@@ -19,7 +19,8 @@
 #  - Reality: flow 移入 clients[]；dest/serverNames 正确；x25519 输出大小写兼容
 #    （PrivateKey/Password 与 Private key/Public key 两代格式）；私钥持久化
 #  - XHTTP: reuseSettings→xmux；paddingBytes→xPaddingBytes；TCP 侧 alpn 改 h2/http1.1
-#  - 中转出站改为 Xray vnext/servers 结构，VLESS 中转完整解析 TLS/Reality/传输参数
+#  - 中转出站使用 Xray >= v26.12.22 的扁平 settings 结构（旧 vnext/servers 已被移除，
+#    存量中转在 load 时自动迁移），VLESS 中转完整解析 TLS/Reality/传输参数
 #  - 改端口/改下行/改 udphop 全部真正重建配置并先校验后落盘
 #  - 配置校验统一 xray run -test；保留用户手工 log/routing 扩展字段
 # ============================================================================
@@ -2876,6 +2877,20 @@ load_relays_from_file() {
                 if [ -z "$json" ]; then json=$(printf '%s' "$c" | openssl base64 -d -A 2>/dev/null) || json=""; fi
                 [ -z "$json" ] && { warn "中转 [$a] base64 解码失败，已跳过"; continue; }
                 jq -e 'type == "object"' >/dev/null 2>&1 <<< "$json" || { warn "中转 [$a] JSON 无效，已跳过"; continue; }
+                # Xray >= v26.12.22 移除了嵌套 vnext/servers 出站格式，存量中转自动迁移为扁平 settings
+                json=$(jq -c '
+                    if .protocol == "vless" and (.settings.vnext | type) == "array" then
+                        (.settings.vnext[0]) as $n | ($n.users[0] // {}) as $u
+                        | .settings = ((.settings | del(.vnext))
+                            + { address: $n.address, port: $n.port, id: $u.id,
+                                encryption: ($u.encryption // "none") }
+                            + (if ($u.flow // "") != "" then { flow: $u.flow } else {} end))
+                    elif .protocol == "socks" and (.settings.servers | type) == "array" then
+                        (.settings.servers[0]) as $n | ($n.users[0] // {}) as $u
+                        | .settings = ((.settings | del(.servers))
+                            + { address: $n.address, port: $n.port }
+                            + (if ($u.user // "") != "" then { user: $u.user, pass: ($u.pass // "") } else {} end))
+                    else . end' <<< "$json") || { warn "中转 [$a] 格式迁移失败，已跳过"; continue; }
                 RELAY_JSON["$a"]="$json"; RELAY_DESC["$a"]="$b" ;;
             BIND)
                 is_valid_port "$b" || continue
@@ -2944,8 +2959,8 @@ parse_relay_socks5() {
     json=$(jq -nc --arg tag "$tag" --arg server "$server" --argjson port "$port" \
         --arg u "$username" --arg p "$password" '
         { protocol: "socks", tag: $tag,
-          settings: { servers: [ ({ address: $server, port: $port }
-            + (if $u != "" then { users: [ { user: $u, pass: $p } ] } else {} end)) ] } }') \
+          settings: ({ address: $server, port: $port }
+            + (if $u != "" then { user: $u, pass: $p } else {} end)) }') \
         || { error "构造 JSON 失败"; return 1; }
     RELAY_JSON["$tag"]="$json"; RELAY_DESC["$tag"]="${desc:-SOCKS5 ${server}:${port}}"
     success "已添加 SOCKS5: ${RELAY_DESC[$tag]}"
@@ -3002,9 +3017,8 @@ parse_relay_vless() {
         --arg svc "$svc" --arg host "$host" --arg flow "$flow" --arg pcs "$pcs" \
         --arg alpn "$alpn" --arg mode "$mode" '
         { protocol: "vless", tag: $tag,
-          settings: { vnext: [ { address: $server, port: $port,
-              users: [ ({ id: $uuid, encryption: "none" }
-                + (if $flow != "" then { flow: $flow } else {} end)) ] } ] },
+          settings: ({ address: $server, port: $port, id: $uuid, encryption: "none" }
+            + (if $flow != "" then { flow: $flow } else {} end)),
           streamSettings: ({
               network: $ntype,
               security: (if $sec == "reality" then "reality" elif $sec == "tls" then "tls" else "none" end)

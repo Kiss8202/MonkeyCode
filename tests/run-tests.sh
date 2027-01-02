@@ -167,6 +167,33 @@ source "$TMP/openssl_stub.sh"
 check "relay_gen_tag 碰撞后重试" "socks-cafebabe" "$(relay_gen_tag socks)"
 unset -f openssl
 
+# --- 中转扁平 settings (Xray >= v26.12.22 移除 vnext/servers) ---
+parse_relay_socks5 "socks5://user:pass@1.2.3.4:1080" "flat socks" >/dev/null
+_flat_tag=""; for _t in "${!RELAY_JSON[@]}"; do case "$_t" in socks-*) [ "${RELAY_DESC[$_t]:-}" == "flat socks" ] && _flat_tag="$_t" ;; esac; done
+check "新建 SOCKS5 中转扁平 settings" "1.2.3.4:1080:user" \
+    "$(jq -r '.settings | "\(.address):\(.port):\(.user)"' <<< "${RELAY_JSON[$_flat_tag]:-{\}}")"
+check_true "新建 SOCKS5 中转无 servers 嵌套" \
+    "[ \"\$(jq -r '.settings | has(\"servers\")' <<< \"\${RELAY_JSON[$_flat_tag]:-{}}\")\" == \"false\" ]"
+parse_relay_vless "vless://123e4567-e89b-12d3-a456-426614174000@1.2.3.4:443?encryption=none&security=reality&sni=www.microsoft.com&fp=chrome&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd&type=tcp&flow=xtls-rprx-vision" "flat vless" >/dev/null
+_flat_tag=""; for _t in "${!RELAY_JSON[@]}"; do case "$_t" in vless-*) [ "${RELAY_DESC[$_t]:-}" == "flat vless" ] && _flat_tag="$_t" ;; esac; done
+check "新建 VLESS 中转扁平 settings" "1.2.3.4:443:xtls-rprx-vision" \
+    "$(jq -r '.settings | "\(.address):\(.port):\(.flow)"' <<< "${RELAY_JSON[$_flat_tag]:-{\}}")"
+check_true "新建 VLESS 中转无 vnext 嵌套" \
+    "[ \"\$(jq -r '.settings | has(\"vnext\")' <<< \"\${RELAY_JSON[$_flat_tag]:-{}}\")\" == \"false\" ]"
+# 存量旧格式 relays.conf 加载时自动迁移
+_legacy_vless='{"protocol":"vless","tag":"vless-abcdef01","settings":{"vnext":[{"address":"5.6.7.8","port":8443,"users":[{"id":"123e4567-e89b-12d3-a456-426614174000","encryption":"none","flow":"xtls-rprx-vision"}]}]}}'
+_legacy_socks='{"protocol":"socks","tag":"socks-abcdef02","settings":{"servers":[{"address":"9.9.9.9","port":1080,"users":[{"user":"u1","pass":"p1"}]}]}}'
+{
+    echo "RELAY|vless-abcdef01|legacy vless|$(printf '%s' "$_legacy_vless" | openssl base64 -A)"
+    echo "RELAY|socks-abcdef02|legacy socks|$(printf '%s' "$_legacy_socks" | openssl base64 -A)"
+    echo "# end"
+} > "$RELAY_FILE"
+load_relays_from_file
+check "存量 VLESS 中转迁移扁平" "5.6.7.8:8443:xtls-rprx-vision:false" \
+    "$(jq -r '.settings | "\(.address):\(.port):\(.flow):\(has("vnext"))"' <<< "${RELAY_JSON[vless-abcdef01]:-{\}}")"
+check "存量 SOCKS5 中转迁移扁平" "9.9.9.9:1080:u1:false" \
+    "$(jq -r '.settings | "\(.address):\(.port):\(.user):\(has("servers"))"' <<< "${RELAY_JSON[socks-abcdef02]:-{\}}")"
+
 # --- 证书复用: 过期证书必须重新生成 ---
 mkdir -p "$HY2_CERT_ROOT/8443"
 _make_self_signed "www.example.com" "$HY2_CERT_ROOT/8443/cert.pem" "$HY2_CERT_ROOT/8443/private.key" 0 >/dev/null 2>&1
