@@ -282,3 +282,41 @@ Reality SNI/handshake 同步、中转添加回滚、出站模式、路由规则�
 - `install.sh`：上述修复（4333 → 4728 行，diff 见仓库）。
 - `tests/run-tests-install.sh`：新增 126 项回归测试（可重复运行，不碰系统路径）。
 - `AUDIT-install.md`：本报告。
+
+## 7. 2027-01-02 复查（对照 x-install.sh 中转格式事件 + sing-box 上游）
+
+上游核查（2027-01-02）：stable 渠道最新 v1.14.13（2026-12-31 发布，
+packages.sagernet.org/releases/stable.json），testing 渠道 v1.15.0-beta.8。
+脚本默认装 stable latest（`SINGBOX_BETA=true` 切 testing），版本门槛仅 warn <1.12。
+下载官方 linux-amd64 二进制到临时目录实测：用脚本函数生成全协议配置
+（Hy2/Reality/VLESS-TLS/SOCKS5/AnyTLS 入站 + SOCKS5/VLESS/Hy2 中转），
+1.14.13 `sing-box check` 通过且 `run` 成功启动全部入站；1.15.0-beta.8 check 通过。
+
+逐项结论：
+- **成立并已修（P2）block/dns 特殊出站弃用**：`_build_script_outbounds` 仍生成
+  `{type:"block"}`，该格式 1.11 弃用、官方文档标注 1.13 移除（实测 1.14.13 与
+  1.15 beta 仍接受，未立即炸）。已停止生成；存量 config 中引用 block/dns 的路由规则
+  在 cfg_commit/rebuild/apply_outbound_mode 时迁移为 `action:"reject"`/`"hijack-dns"`，
+  旧出站剔除，`route.final=block/dns` 回落 direct。新增 5 项回归。
+- **成立并已修（P2）菜单 9 卸载与 x-install 不一致**：原为子菜单 + 完全卸载输大写 YES，
+  且二进制无 marker 不删、服务备份 `.bak.*`、`/etc/sing-box` 父目录、pid、日志目录、
+  包管理器包（官方 install.sh 走 apk/dpkg/rpm 装包）均残留。已改菜单 9 直达一键卸载：
+  清单 + 单次 y/N、强制删服务/二进制（含 /usr/bin/sing-box 与 apk/dpkg/rpm 注销包）/
+  配置/证书/快捷命令/cleanbak cron/导出文件，rm -rf 目标安全校验（任一不安全整体拒绝），
+  删后残留复查（有残留列出并返回 1）；不删下载的 install.sh 原文件与系统依赖包。
+  新增 7 项回归（n 不删、y 全删无残留、危险路径拒绝等，全部临时目录假路径）。
+- **不成立/已修过（复核仍在）**：Alpine 官方 install.sh 当前版支持 apk
+  （下载 linux .apk 后 `apk add --allow-untrusted`，2027-01-02 重新抓取核对）；
+  配置临时文件 `_cfg_tmp` 已带 .json 后缀；改端口有 `_port_used_in_config` 拦截；
+  listen 双栈 `::`（bindv6only 警告在）；证书复用查过期/配对；持久化/relays 以
+  `# end` 结尾不掩盖写错误；url_decode 逐字符；日志函数 printf %s；clear 全部
+  `|| true`；随机密码 16 字节；备份名带 $$；relay tag 碰撞重试；OUTBOUND_MODE
+  归一化；慢启动轮询；--help/未知参数退出 2；DNS 已是新版 `{type:"local"}` +
+  domain_resolver，无 geoip/geosite/sniff 旧字段（sniff 为现行 route action）。
+- **剩余风险**：block/dns 迁移只覆盖脚本 patch 路径（cfg_commit/rebuild/出站模式），
+  手工编辑配置后直接重启仍靠内核接受旧格式；卸载包注销依赖包管理器数据库状态，
+  未真机验证 apk/dpkg/rpm 三条路径；1.15 正式版发布后需再核 deprecated 清单
+  （legacy DNS 旧格式已于 1.14 移除，脚本不生成，但用户手工旧 DNS 配置会被内核拒）。
+
+测试：`bash -n install.sh` 通过；`bash tests/run-tests-install.sh` PASS=138 FAIL=0
+（原 126 + 新增 12）；真实二进制 check/run 见上。未运行安装器，未碰系统路径，未推送。

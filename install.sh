@@ -25,6 +25,20 @@ PERSISTENT_INFO_FILE="${SINGBOX_CONFIG_DIR}/.last_singbox_script_info"
 RELAY_FILE="${SINGBOX_CONFIG_DIR}/relays.conf"
 # 二进制归属标记：仅本脚本安装的内核才允许在卸载时删除
 SINGBOX_BIN_MARKER="${SINGBOX_CONFIG_DIR}/.sing-box-binary.by-script"
+# 卸载目标路径（默认与历史硬编码一致；可环境覆盖便于测试，卸载前做安全校验）
+SB_INIT_FILE="${SB_INIT_FILE:-/etc/init.d/sing-box}"
+SB_DROPIN_DIR="${SB_DROPIN_DIR:-/etc/systemd/system/sing-box.service.d}"
+SB_SHORTCUT="${SB_SHORTCUT:-/usr/local/bin/sb}"
+SB_MANAGER_DIR="${SB_MANAGER_DIR:-/usr/local/lib/sing-box-manager}"
+SB_LEGACY_BIN_INSTALL="${SB_LEGACY_BIN_INSTALL:-/usr/local/bin/install.sh}"
+SB_CLEANBAK="${SB_CLEANBAK:-/usr/local/bin/cleanbak}"
+SB_PID_FILE="${SB_PID_FILE:-/var/run/sing-box.pid}"
+SB_ETC_DIR="${SB_ETC_DIR:-/etc/sing-box}"
+SB_LOG_DIR="${SB_LOG_DIR:-/var/log/sing-box}"
+SB_ROOT_EXPORT_DIR="${SB_ROOT_EXPORT_DIR:-/root/certs-export}"
+SB_ROOT_ANYTLS_CA="${SB_ROOT_ANYTLS_CA:-/root/anytls-ca.pem}"
+SB_ROOT_ANYTLS_CLIENT="${SB_ROOT_ANYTLS_CLIENT:-/root/anytls-client.json}"
+SB_PKG_BIN="${SB_PKG_BIN:-/usr/bin/sing-box}"
 
 # 证书按端口隔离，避免多节点共享一张证书导致换 CN 时旧节点指纹失效
 CERT_ROOT="/etc/sing-box/certs"
@@ -1275,10 +1289,12 @@ _cfg_commit_checked() {
     return 0
 }
 
-# 脚本管理的出站 = direct(按出站模式) + block + 全部中转；一次 jq 合并
+# 脚本管理的出站 = direct(按出站模式) + 全部中转；一次 jq 合并
+# 注: block/dns 特殊出站自 sing-box 1.11 弃用、文档标注 1.13 移除（1.14.13/1.15beta 实测仍接受），
+# 不再生成，存量引用在 cfg_commit/rebuild 时迁移为 reject/hijack-dns 动作
 _build_script_outbounds() {
     local ob
-    ob="[$(_direct_outbound_json),{\"type\":\"block\",\"tag\":\"block\"}]"
+    ob="[$(_direct_outbound_json)]"
     if [ ${#RELAY_JSON[@]} -gt 0 ]; then
         ob=$(printf '%s\n' "${RELAY_JSON[@]}" | jq -s --argjson base "$ob" '$base + .') \
             || { error "合并中转出站失败（中转 JSON 非法）。"; return 1; }
@@ -1311,12 +1327,16 @@ cfg_commit() {
         def is_script_rule:
           ((.action // "") == "sniff" and (has("outbound") | not) and (has("tag") | not) and (has("domain") | not) and (has("domain_suffix") | not) and (has("ip_cidr") | not) and (has("domain_keyword") | not))
           or ((.outbound // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$"));
+        def migrate_legacy_outbound:
+          if (.outbound // "") == "block" then (del(.outbound) + {action:"reject"})
+          elif (.outbound // "") == "dns" then (del(.outbound) + {action:"hijack-dns"})
+          else . end;
         .log = ((.log // {}) | .level = $ll | .timestamp = (if has("timestamp") then .timestamp else true end))
         | .dns = ((.dns // {}) | .servers = (if ((.servers // []) | map(select(.tag=="local")) | length) > 0 then .servers else ((.servers // []) + [{type:"local",tag:"local"}]) end))
         | .inbounds = $inb
-        | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not)))))
+        | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not) and ((.type // "") != "block") and ((.type // "") != "dns")))))
         | .outbounds as $obs
-        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not))) + ($rules | map(select(.action != "sniff")))) | .final = ((.final // "direct") as $f | if ($obs | map(.tag // "") | index($f)) then $f else "direct" end))
+        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not) | migrate_legacy_outbound)) + ($rules | map(select(.action != "sniff")))) | .final = ((.final // "direct") as $f | if ($obs | map(.tag // "") | index($f)) then $f else "direct" end))
     '
     if [ -f "$SINGBOX_CONFIG_FILE" ]; then
         if ! jq --argjson inb "$CFG_INBOUNDS" --argjson ob "$ob" --argjson rules "$rules" --arg ll "$loglevel" \
@@ -2941,67 +2961,103 @@ _clear_node_state() {
     RELAY_JSON=(); RELAY_DESC=()
     DOMAIN_ROUTES=()
 }
+# 卸载 rm -rf 目标安全校验：绝对路径、非根/系统目录、无 ..、basename 与预期一致、至少两级
+_uninstall_path_safe() {
+    local path="$1" base="$2"
+    case "$path" in /*) ;; *) return 1 ;; esac
+    case "$path" in */../*|*/..|*//*) return 1 ;; esac
+    [ "$path" != "/" ] && [ "$path" != "/etc" ] && [ "$path" != "/usr" ] && [ "$path" != "/usr/local" ] && [ "$path" != "/var" ] && [ "$path" != "/root" ] || return 1
+    [ "${path##*/}" == "$base" ] || return 1
+    local rest="${path#/}"; case "$rest" in */*) ;; *) return 1 ;; esac
+    return 0
+}
 _remove_service_files() {
+    local force="${1:-}"
     svc_stop &>/dev/null || true
-    # 清理 HY2 跳跃 iptables 规则
     hy2_hop_rules_flush 2>/dev/null || true
     svc_disable &>/dev/null || true
-    # 仅删除本脚本创建的服务单元（marker 或内容签名），避免误删用户/官方自定义单元
     if [ -f "$SINGBOX_SERVICE_FILE" ]; then
-        if [ -f "${SINGBOX_SERVICE_FILE}.by-script" ] || grep -qF "WorkingDirectory=${SINGBOX_CONFIG_DIR}" "$SINGBOX_SERVICE_FILE" 2>/dev/null; then
+        if [ "$force" == "force" ] || [ -f "${SINGBOX_SERVICE_FILE}.by-script" ] || grep -qF "WorkingDirectory=${SINGBOX_CONFIG_DIR}" "$SINGBOX_SERVICE_FILE" 2>/dev/null; then
             rm -f "$SINGBOX_SERVICE_FILE"
         else
             warn "服务单元非本脚本创建，已保留: ${SINGBOX_SERVICE_FILE}"
         fi
     fi
     rm -f "${SINGBOX_SERVICE_FILE}.by-script" 2>/dev/null || true
-    if [ "$INIT_SYSTEM" == "openrc" ] && [ -f /etc/init.d/sing-box ]; then
-        if [ -f /etc/init.d/sing-box.by-script ] || grep -q 'description="Sing-Box Service"' /etc/init.d/sing-box 2>/dev/null; then
-            rc-update del sing-box default 2>/dev/null || true; rm -f /etc/init.d/sing-box
+    if [ "$force" == "force" ]; then
+        rm -f "${SINGBOX_SERVICE_FILE}".bak.* 2>/dev/null || true
+        rm -f "$SB_INIT_FILE" "${SB_INIT_FILE}.by-script" "${SB_INIT_FILE}".bak.* 2>/dev/null || true
+        if _uninstall_path_safe "$SB_DROPIN_DIR" "sing-box.service.d"; then rm -rf "$SB_DROPIN_DIR"; fi
+    elif [ "$INIT_SYSTEM" == "openrc" ] && [ -f "$SB_INIT_FILE" ]; then
+        if [ -f "${SB_INIT_FILE}.by-script" ] || grep -q 'description="Sing-Box Service"' "$SB_INIT_FILE" 2>/dev/null; then
+            rc-update del sing-box default 2>/dev/null || true; rm -f "$SB_INIT_FILE"
         else
-            warn "OpenRC 服务非本脚本创建，已保留: /etc/init.d/sing-box"
+            warn "OpenRC 服务非本脚本创建，已保留: $SB_INIT_FILE"
         fi
-        rm -f /etc/init.d/sing-box.by-script 2>/dev/null || true
+        rm -f "${SB_INIT_FILE}.by-script" 2>/dev/null || true
+        rm -f "$SB_DROPIN_DIR/10-donot_touch.conf" 2>/dev/null || true
+        rmdir "$SB_DROPIN_DIR" 2>/dev/null || true
+    else
+        rm -f "$SB_DROPIN_DIR/10-donot_touch.conf" 2>/dev/null || true
+        rmdir "$SB_DROPIN_DIR" 2>/dev/null || true
     fi
-    # 只清理官方 install.sh 的已知 drop-in，保留用户自定义 drop-in
-    rm -f /etc/systemd/system/sing-box.service.d/10-donot_touch.conf 2>/dev/null || true
-    rmdir /etc/systemd/system/sing-box.service.d 2>/dev/null || true
+    if [ "$INIT_SYSTEM" == "openrc" ]; then rc-update del sing-box default &>/dev/null || true; fi
     svc_daemon_reload || true
+    if [ "$INIT_SYSTEM" != "openrc" ] && command -v systemctl &>/dev/null; then
+        systemctl reset-failed sing-box &>/dev/null || true
+    fi
 }
 # 仅当 sb/manager 确为本脚本产物时才删除，避免误删用户自有同名命令
 _remove_shortcut_files() {
-    if [ -f /usr/local/bin/sb ]; then
-        if grep -q "sing-box-manager" /usr/local/bin/sb 2>/dev/null; then
-            rm -f /usr/local/bin/sb
+    local force="${1:-}"
+    if [ -f "$SB_SHORTCUT" ] || [ -L "$SB_SHORTCUT" ]; then
+        if [ "$force" == "force" ] || grep -q "sing-box-manager" "$SB_SHORTCUT" 2>/dev/null; then
+            rm -f "$SB_SHORTCUT"
         else
-            warn "/usr/local/bin/sb 非本脚本快捷命令，已保留"
+            warn "$SB_SHORTCUT 非本脚本快捷命令，已保留"
         fi
     fi
-    if [ -d /usr/local/lib/sing-box-manager ]; then
-        if [ -f /usr/local/lib/sing-box-manager/sing-box-manager.sh ] || [ -f /usr/local/lib/sing-box-manager/hy2-hop.sh ]; then
-            rm -rf /usr/local/lib/sing-box-manager
+    if [ -d "$SB_MANAGER_DIR" ]; then
+        if [ "$force" == "force" ] || [ -f "$SB_MANAGER_DIR/sing-box-manager.sh" ] || [ -f "$SB_MANAGER_DIR/hy2-hop.sh" ]; then
+            if _uninstall_path_safe "$SB_MANAGER_DIR" "sing-box-manager"; then rm -rf "$SB_MANAGER_DIR"; fi
         else
-            warn "/usr/local/lib/sing-box-manager 非本脚本目录，已保留"
+            warn "$SB_MANAGER_DIR 非本脚本目录，已保留"
         fi
     fi
 }
 _remove_binaries() {
-    # 仅删除本脚本安装的内核（以 marker 为凭），避免误删官方脚本/包管理器安装的二进制
-    if [ ! -f "$SINGBOX_BIN_MARKER" ]; then
+    local force="${1:-}"
+    if [ "$force" != "force" ] && [ ! -f "$SINGBOX_BIN_MARKER" ]; then
         warn "未检测到本脚本的二进制安装标记，跳过删除 sing-box 可执行文件。"
         info "如确认要删除，请手动执行: rm -f ${SINGBOX_INSTALL_PATH_EXPECTED}"
         return 0
     fi
     local recorded=""
-    recorded=$(head -1 "$SINGBOX_BIN_MARKER" 2>/dev/null || true)
+    [ -f "$SINGBOX_BIN_MARKER" ] && recorded=$(head -1 "$SINGBOX_BIN_MARKER" 2>/dev/null || true)
     rm -f "$SINGBOX_INSTALL_PATH_EXPECTED" 2>/dev/null || true
     if [ -n "$recorded" ] && [ "$recorded" != "$SINGBOX_INSTALL_PATH_EXPECTED" ] && [ -f "$recorded" ]; then
         case "$recorded" in
-            /usr/local/bin/*|/usr/bin/*|/bin/*|/opt/sing-box/*) rm -f "$recorded" 2>/dev/null || true ;;
-            *) warn "marker 记录的二进制路径不在白名单内，跳过删除: $recorded" ;;
+            */sing-box) rm -f "$recorded" 2>/dev/null || true ;;
+            *) warn "marker 记录的二进制路径 basename 非 sing-box，跳过删除: $recorded" ;;
         esac
     fi
+    if [ "$force" == "force" ]; then
+        # 官方包安装路径（apk/deb/rpm 的 /usr/bin/sing-box）无 marker 时也删，清单已明示
+        [ "${SB_PKG_BIN##*/}" == "sing-box" ] && rm -f "$SB_PKG_BIN" 2>/dev/null || true
+        _remove_singbox_package || true
+    fi
     rm -f "$SINGBOX_BIN_MARKER" 2>/dev/null || true
+    return 0
+}
+# 官方 install.sh 走包管理器装包，完全卸载需同步注销包（否则包数据库残留、升级会复活文件）
+_remove_singbox_package() {
+    if command -v apk &>/dev/null && apk info -e sing-box &>/dev/null; then
+        info "通过 apk 卸载 sing-box 包..."; apk del sing-box &>/dev/null || warn "apk del sing-box 失败，请手动执行: apk del sing-box"
+    elif command -v dpkg &>/dev/null && dpkg -s sing-box &>/dev/null; then
+        info "通过 dpkg 卸载 sing-box 包..."; dpkg -r sing-box &>/dev/null || warn "dpkg -r sing-box 失败，请手动执行: dpkg -r sing-box"
+    elif command -v rpm &>/dev/null && rpm -q sing-box &>/dev/null; then
+        info "通过 rpm 卸载 sing-box 包..."; rpm -e sing-box &>/dev/null || warn "rpm -e sing-box 失败，请手动执行: rpm -e sing-box"
+    fi
     return 0
 }
 uninstall_singbox() {
@@ -3045,30 +3101,62 @@ uninstall_singbox() {
     success "Sing-box 卸载完成。"
 }
 uninstall_all() {
-    warn "!!! 一键全部卸载 !!!"
-    warn "将删除: 服务/二进制、配置目录、全部证书目录、sb 快捷命令、持久化信息、定时清理任务、证书导出文件(/root/certs-export 等)"
-    local c; read -rp "输入大写 YES 确认全部删除: " c || return
-    [ "$c" == "YES" ] || { info "已取消。"; return; }
-    _remove_service_files
-    _remove_binaries
-    info "删除配置目录..."; rm -rf "$SINGBOX_CONFIG_DIR"
-    info "删除证书目录..."; rm -rf "$CERT_ROOT" "$LEGACY_HYSTERIA_CERT_DIR" "$LEGACY_VLESS_TLS_CERT_DIR" "$LEGACY_ANYTLS_CERT_DIR"
+    # 菜单 9 一键卸载全部脚本相关内容（与 x-install.sh 一致：清单 + 单次 y/N 确认）
+    local -a targets=(
+        "$SINGBOX_SERVICE_FILE" "$SB_INIT_FILE" "$SB_DROPIN_DIR"
+        "$SINGBOX_INSTALL_PATH_EXPECTED" "$SB_PKG_BIN"
+        "$SINGBOX_CONFIG_DIR" "$CERT_ROOT" "$SB_ETC_DIR"
+        "$LEGACY_HYSTERIA_CERT_DIR" "$LEGACY_VLESS_TLS_CERT_DIR" "$LEGACY_ANYTLS_CERT_DIR"
+        "$SB_SHORTCUT" "$SB_MANAGER_DIR" "$SB_LEGACY_BIN_INSTALL" "$SB_CLEANBAK"
+        "$SB_PID_FILE" "$SB_LOG_DIR" "$SB_ROOT_EXPORT_DIR" "$SB_ROOT_ANYTLS_CA" "$SB_ROOT_ANYTLS_CLIENT"
+    )
+    # rm -rf 目标安全校验，任一不安全整体拒绝、什么都不删
+    _uninstall_path_safe "$SINGBOX_CONFIG_DIR" "sing-box" || { error "配置目录路径不安全，拒绝卸载: $SINGBOX_CONFIG_DIR"; return 1; }
+    _uninstall_path_safe "$CERT_ROOT" "certs" || { error "证书目录路径不安全，拒绝卸载: $CERT_ROOT"; return 1; }
+    _uninstall_path_safe "$SB_ETC_DIR" "sing-box" || { error "etc 目录路径不安全，拒绝卸载: $SB_ETC_DIR"; return 1; }
+    _uninstall_path_safe "$SB_MANAGER_DIR" "sing-box-manager" || { error "manager 目录路径不安全，拒绝卸载: $SB_MANAGER_DIR"; return 1; }
+    _uninstall_path_safe "$SB_DROPIN_DIR" "sing-box.service.d" || { error "drop-in 目录路径不安全，拒绝卸载: $SB_DROPIN_DIR"; return 1; }
+    _uninstall_path_safe "$SB_ROOT_EXPORT_DIR" "certs-export" || { error "导出目录路径不安全，拒绝卸载: $SB_ROOT_EXPORT_DIR"; return 1; }
+    echo "=================================================="
+    warn "!!! 一键卸载全部脚本相关内容（不可逆）!!!"
+    echo "将停止/禁用服务并删除以下全部内容（节点/UUID/密码/私钥/证书一并删除）:"
+    local t
+    for t in "${targets[@]}"; do
+        if [ -e "$t" ] || [ -L "$t" ]; then echo "  - $t"; else echo "  - $t（不存在）"; fi
+    done
+    echo "  - 服务备份文件（*.bak.*）、包管理器中的 sing-box 包（apk/dpkg/rpm，如有）"
+    echo "  - 定时清理任务（cleanbak cron）"
+    echo "不删除: 你下载的 install.sh 原文件（需手动删）、系统依赖包（jq/curl/openssl 等）"
+    local c; read -rp "确认一键卸载全部？(y/N): " c || { info "已取消。"; return 0; }
+    [[ "$c" =~ ^[Yy]$ ]] || { info "已取消，什么都没删。"; return 0; }
+    _remove_service_files force
+    _remove_binaries force
+    info "删除配置/证书目录..."
+    rm -rf "$SINGBOX_CONFIG_DIR" "$CERT_ROOT" "$SB_ETC_DIR" \
+        "$LEGACY_HYSTERIA_CERT_DIR" "$LEGACY_VLESS_TLS_CERT_DIR" "$LEGACY_ANYTLS_CERT_DIR" 2>/dev/null || true
     info "删除 sb 快捷命令与历史副本..."
-    _remove_shortcut_files
-    # 仅当确认是本脚本的历史副本时才删除，避免误删无关同名文件
-    if [ -f /usr/local/bin/install.sh ] && grep -q "Sing-Box 多协议管理脚本" /usr/local/bin/install.sh 2>/dev/null; then
-        rm -f /usr/local/bin/install.sh
-    elif [ -f /usr/local/bin/install.sh ]; then
-        warn "/usr/local/bin/install.sh 非本脚本副本，已保留"
-    fi
-    # 清理定时清理任务与导出文件
+    _remove_shortcut_files force
+    rm -f "$SB_LEGACY_BIN_INSTALL" "$SB_CLEANBAK" "$SB_PID_FILE" \
+        "$SB_ROOT_ANYTLS_CA" "$SB_ROOT_ANYTLS_CLIENT" 2>/dev/null || true
+    rm -rf "$SB_ROOT_EXPORT_DIR" 2>/dev/null || true
+    if _uninstall_path_safe "$SB_LOG_DIR" "sing-box"; then rm -rf "$SB_LOG_DIR" 2>/dev/null || true; fi
     if command -v crontab &>/dev/null; then
-        (crontab -l 2>/dev/null | grep -vF '/usr/local/bin/cleanbak') | crontab - 2>/dev/null || true
+        (crontab -l 2>/dev/null | grep -vF "$SB_CLEANBAK" | grep -vF "renew-anytls") | crontab - 2>/dev/null || true
     fi
-    rm -f /usr/local/bin/cleanbak /root/anytls-ca.pem /root/anytls-client.json 2>/dev/null || true
-    rm -rf /root/certs-export 2>/dev/null || true
     _clear_node_state
-    success "全部卸载完成。脚本即将退出。"; sleep 1; exit 0
+    SINGBOX_CMD=""
+    # 残留复查：全部干净才报成功
+    local -a residue=()
+    for t in "${targets[@]}"; do
+        if [ -e "$t" ] || [ -L "$t" ]; then residue+=("$t"); fi
+    done
+    if [ ${#residue[@]} -gt 0 ]; then
+        error "卸载未完全干净，以下路径仍残留:"
+        for t in "${residue[@]}"; do echo "  - $t"; done
+        return 1
+    fi
+    success "全部卸载完成，无残留。脚本即将退出（下载的 install.sh 原文件需手动删除）。"
+    sleep 1; exit 0
 }
 
 # ============================================================================
@@ -3752,10 +3840,14 @@ rebuild_route_and_outbounds() {
         def is_script_rule:
           ((.action // "") == "sniff" and (has("outbound") | not) and (has("tag") | not) and (has("domain") | not) and (has("domain_suffix") | not) and (has("ip_cidr") | not) and (has("domain_keyword") | not))
           or ((.outbound // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$"));
+        def migrate_legacy_outbound:
+          if (.outbound // "") == "block" then (del(.outbound) + {action:"reject"})
+          elif (.outbound // "") == "dns" then (del(.outbound) + {action:"hijack-dns"})
+          else . end;
         .dns = ((.dns // {}) | .servers = (if ((.servers // []) | map(select(.tag=="local")) | length) > 0 then .servers else ((.servers // []) + [{type:"local",tag:"local"}]) end))
-        | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not)))))
+        | .outbounds = ($ob + ((.outbounds // []) | map(select(((.tag // "") as $t | ($ob | map(.tag) | index($t)) | not) and ((.tag // "") | test("^(socks|hy2|vless|vmess)-[0-9a-f]{8}$") | not) and ((.type // "") != "block") and ((.type // "") != "dns")))))
         | .outbounds as $obs
-        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not))) + ($rules | map(select(.action != "sniff")))) | .final = ((.final // "direct") as $f | if ($obs | map(.tag // "") | index($f)) then $f else "direct" end))
+        | .route = ((.route // {}) | .rules = ([{action:"sniff"}] + ((.rules // []) | map(select(is_script_rule | not) | migrate_legacy_outbound)) + ($rules | map(select(.action != "sniff")))) | .final = ((.final // "direct") as $f | if ($obs | map(.tag // "") | index($f)) then $f else "direct" end))
     ' "$SINGBOX_CONFIG_FILE" > "$tmp" 2>/dev/null; then
         rm -f "$tmp" 2>/dev/null || true; error "路由重建失败，配置未被修改。"; return 1
     fi
@@ -4042,8 +4134,14 @@ apply_outbound_mode() {
     local nd tmp; nd=$(_direct_outbound_json)
     tmp=$(_cfg_tmp) || return 1
     if ! jq --argjson d "$nd" '
+        def migrate_legacy_outbound:
+          if (.outbound // "") == "block" then (del(.outbound) + {action:"reject"})
+          elif (.outbound // "") == "dns" then (del(.outbound) + {action:"hijack-dns"})
+          else . end;
         .dns = ((.dns // {}) | .servers = ((.servers // []) | if any(.tag=="local") then . else . + [{type:"local",tag:"local"}] end))
-        | .outbounds = ([$d] + ((.outbounds // []) | map(select(.tag != "direct"))))' \
+        | .outbounds = ([$d] + ((.outbounds // []) | map(select(.tag != "direct" and (.type // "") != "block" and (.type // "") != "dns"))))
+        | .route.rules = ((.route.rules // []) | map(migrate_legacy_outbound))
+        | if (.route.final // "") == "block" or (.route.final // "") == "dns" then .route.final = "direct" else . end' \
         "$SINGBOX_CONFIG_FILE" > "$tmp" 2>/dev/null; then
         rm -f "$tmp"; error "修改配置失败"; return 1
     fi
@@ -4617,25 +4715,7 @@ maintenance_menu() {
         esac
     done
 }
-uninstall_menu() {
-    while true; do
-        clear 2>/dev/null || true
-        echo "================================================"
-        echo -e "${CYAN}${BOLD} 卸载${NC}"
-        echo "================================================"
-        echo " 1. 卸载 Sing-box（可选保留配置/证书）"
-        echo " 2. 一键完全卸载（删除全部数据）"
-        echo " 0. 返回"
-        echo "================================================"
-        local c; read -rp "请选择 [0-2]: " c || return
-        case "$c" in
-            1) uninstall_singbox; pause ;;
-            2) uninstall_all ;;
-            0) return ;;
-            *) warn "无效选项"; sleep 1 ;;
-        esac
-    done
-}
+uninstall_menu() { uninstall_all; }
 
 # ============================================================================
 # 主菜单（重构：10 个顶层项 + 子菜单，分组清晰）
@@ -4661,7 +4741,7 @@ show_menu() {
     echo " 7. 编辑配置文件（校验+重启+重载，失败可回滚）"
     echo -e "${MAGENTA}${BOLD}━━━ 系统 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo " 8. 系统维护（更新内核 / 清理 / 证书续期）"
-    echo " 9. 卸载"
+    echo " 9. 一键卸载全部"
     echo ""
     echo " 0. 退出"
     echo -e "${MAGENTA}${BOLD}════════════════════════════════════════${NC}"
@@ -4675,7 +4755,7 @@ show_menu() {
         6) service_menu ;;
         7) manage_singbox "edit_config" || true; echo ""; pause ;;
         8) maintenance_menu ;;
-        9) uninstall_menu ;;
+        9) uninstall_all; pause ;;
         0) exit 0 ;;
         *) error "无效选项，请输入 0 到 9。"; sleep 1 ;;
     esac

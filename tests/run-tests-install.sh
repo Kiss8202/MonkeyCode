@@ -455,6 +455,71 @@ grep -q 'ExecStopPost=-/usr/local/lib/sing-box-manager/hy2-hop.sh flush' "$SRC" 
 if grep -q 'mktemp)' "$SRC"; then bad "无裸 mktemp（TMPDIR）"; else ok "无裸 mktemp（TMPDIR）"; fi
 grep -q -- '--max-filesize 1048576' "$SRC" && ok "远程脚本下载大小上限" || bad "远程脚本下载大小上限"
 
+echo "== 上游弃用格式迁移 + 菜单9一键卸载 =="
+# block/dns 特殊出站不再生成，存量规则迁移为 reject/hijack-dns
+out=$(in_script '
+    CFG_INBOUNDS="[]"
+    RELAY_JSON=(); RELAY_DESC=()
+    ob=$(_build_script_outbounds); echo "ob=$ob"
+    cat > "$SINGBOX_CONFIG_FILE" <<JSON
+{"log":{"level":"info"},"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"},{"type":"block","tag":"block"},{"type":"dns","tag":"dns"}],
+ "route":{"rules":[{"domain_suffix":["ads.example"],"outbound":"block"},{"port":[53],"outbound":"dns"}],"final":"block"}}
+JSON
+    cfg_commit >/dev/null 2>&1; echo "commit_rc=$?"
+    jq -c "{obs:[.outbounds[].type],rules:.route.rules,final:.route.final}" "$SINGBOX_CONFIG_FILE"
+')
+assert_contains "不再生成 block 出站" 'ob=[{"type":"direct","tag":"direct"}]' "$out"
+assert_contains "存量 block/dns 迁移 reject/hijack-dns" '"obs":["direct"]' "$out"
+assert_contains "block 规则迁移 reject" '"action":"reject"' "$out"
+assert_contains "dns 规则迁移 hijack-dns" '"action":"hijack-dns"' "$out"
+assert_contains "final block 回落 direct" '"final":"direct"' "$out"
+# 菜单 9 直达一键卸载 + y/N
+grep -q '9) uninstall_all; pause' "$SRC" && ok "菜单9直达一键卸载" || bad "菜单9直达一键卸载"
+grep -q '确认一键卸载全部？(y/N)' "$SRC" && ok "卸载 y/N 确认" || bad "卸载 y/N 确认"
+# 卸载全套假路径：n 不删、y 全删、危险路径拒绝
+out=$(in_script '
+    setup_fake() {
+        SINGBOX_SERVICE_FILE="$T/systemd/sing-box.service"; mkdir -p "$T/systemd"
+        SB_INIT_FILE="$T/init.d/sing-box"; mkdir -p "$T/init.d"
+        SB_DROPIN_DIR="$T/systemd/sing-box.service.d"; mkdir -p "$SB_DROPIN_DIR"
+        SINGBOX_INSTALL_PATH_EXPECTED="$T/bin/sing-box"
+        SB_PKG_BIN="$T/pkgbin/sing-box"; mkdir -p "$T/pkgbin"
+        SB_SHORTCUT="$T/bin/sb"; SB_MANAGER_DIR="$T/lib/sing-box-manager"; mkdir -p "$SB_MANAGER_DIR"
+        SB_LEGACY_BIN_INSTALL="$T/bin/install.sh"; SB_CLEANBAK="$T/bin/cleanbak"
+        SB_PID_FILE="$T/run/sing-box.pid"; mkdir -p "$T/run"
+        SB_ETC_DIR="$T/etc2/sing-box"; SB_LOG_DIR="$T/log/sing-box"
+        SB_ROOT_EXPORT_DIR="$T/root/certs-export"; SB_ROOT_ANYTLS_CA="$T/root/anytls-ca.pem"; SB_ROOT_ANYTLS_CLIENT="$T/root/anytls-client.json"
+        LEGACY_HYSTERIA_CERT_DIR="$T/legacy/hysteria"; LEGACY_VLESS_TLS_CERT_DIR="$T/legacy/vless-tls"; LEGACY_ANYTLS_CERT_DIR="$T/legacy/anytls"
+        mkdir -p "$SINGBOX_CONFIG_DIR" "$CERT_ROOT" "$SB_ETC_DIR" "$SB_LOG_DIR" "$SB_ROOT_EXPORT_DIR" \
+            "$LEGACY_HYSTERIA_CERT_DIR" "$LEGACY_VLESS_TLS_CERT_DIR" "$LEGACY_ANYTLS_CERT_DIR"
+        for f in "$SINGBOX_SERVICE_FILE" "$SINGBOX_SERVICE_FILE.bak.123" "$SB_INIT_FILE" "$SB_DROPIN_DIR/10-donot_touch.conf" \
+                 "$SINGBOX_INSTALL_PATH_EXPECTED" "$SB_PKG_BIN" "$SB_SHORTCUT" "$SB_LEGACY_BIN_INSTALL" "$SB_CLEANBAK" \
+                 "$SB_PID_FILE" "$SB_ROOT_ANYTLS_CA" "$SB_ROOT_ANYTLS_CLIENT" "$SINGBOX_CONFIG_DIR/config.json" "$CERT_ROOT/cert.pem"; do
+            mkdir -p "$(dirname "$f")"; echo x > "$f"
+        done
+        echo keep > "$T/install.sh"
+        hy2_hop_rules_flush() { return 0; }
+        crontab() { if [ "$1" == "-l" ]; then echo "0 3 * * 0 $SB_CLEANBAK"; else cat >/dev/null; fi; }
+    }
+    setup_fake
+    echo n | uninstall_all >/dev/null 2>&1; echo "n_rc=$? cfg=$([ -f "$SINGBOX_CONFIG_DIR/config.json" ] && echo kept)"
+    ( echo y | uninstall_all >/dev/null 2>&1 ); echo "y_rc=$?"
+    for p in "$SINGBOX_SERVICE_FILE" "$SB_INIT_FILE" "$SB_DROPIN_DIR" "$SINGBOX_INSTALL_PATH_EXPECTED" "$SB_PKG_BIN" \
+             "$SINGBOX_CONFIG_DIR" "$CERT_ROOT" "$SB_ETC_DIR" "$SB_SHORTCUT" "$SB_MANAGER_DIR" "$SB_LEGACY_BIN_INSTALL" \
+             "$SB_CLEANBAK" "$SB_PID_FILE" "$SB_LOG_DIR" "$SB_ROOT_EXPORT_DIR"; do
+        [ -e "$p" ] && echo "residue=$p"
+    done
+    echo "orig_kept=$([ -f "$T/install.sh" ] && echo yes)"
+    setup_fake
+    SINGBOX_CONFIG_DIR="/"
+    echo y | uninstall_all >/dev/null 2>&1; echo "danger_rc=$? bin=$([ -f "$SINGBOX_INSTALL_PATH_EXPECTED" ] && echo kept)"
+')
+assert_contains "卸载 n 不删" "n_rc=0 cfg=kept" "$out"
+assert_contains "卸载 y 成功退出" "y_rc=0" "$out"
+assert_not_contains "卸载 y 无残留" "residue=" "$out"
+assert_contains "卸载保留下载原文件" "orig_kept=yes" "$out"
+assert_contains "危险路径拒绝且不删" "danger_rc=1 bin=kept" "$out"
+
 echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 if [ "$FAIL" -gt 0 ]; then
